@@ -63,9 +63,19 @@ class FakeSocketIO:
 
     def __init__(self):
         self.emits = []
+        self.tasks = []
 
     def emit(self, event, payload=None, to=None, **_kwargs):
         self.emits.append((event, payload, to))
+
+    def start_background_task(self, target, *args, **kwargs):
+        """Records the task and does not run it: a test runs it on purpose."""
+        self.tasks.append((target, args, kwargs))
+
+    def run_tasks(self):
+        tasks, self.tasks = self.tasks, []
+        for target, args, kwargs in tasks:
+            target(*args, **kwargs)
 
     def events(self, name):
         return [payload for event, payload, _to in self.emits if event == name]

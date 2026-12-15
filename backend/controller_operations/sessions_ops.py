@@ -368,6 +368,21 @@ def say_move(db, socketio, sid, text, token):
     return payload
 
 
+AI_MOODS = ()  # stub for the single-player-ai gates
+
+
+def ai_turn(db, socketio, sid):
+    raise NotImplementedError  # stub for the single-player-ai gates
+
+
+def _ai_turn_task(db, socketio, sid):
+    raise NotImplementedError  # stub for the single-player-ai gates
+
+
+def request_ai_turn(db, socketio, sid, token):
+    raise NotImplementedError  # stub for the single-player-ai gates
+
+
 def explain_move(db, sid, ply, player_token):
     # Analysis writes are isolated from authentication, generation and caching.
     try:

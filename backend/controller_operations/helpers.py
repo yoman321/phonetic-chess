@@ -3,6 +3,8 @@ import secrets
 import chess
 
 SESSION_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+# A human token is token_urlsafe ([A-Za-z0-9_-]), so it never contains ":".
+AI_TOKEN_PREFIX = "ai:"
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
 
@@ -12,6 +14,14 @@ def new_session_id(n=8):
 
 def new_player_token():
     return secrets.token_urlsafe(24)
+
+
+def new_ai_token():
+    raise NotImplementedError  # stub for the single-player-ai gates
+
+
+def ai_color(row):
+    raise NotImplementedError  # stub for the single-player-ai gates
 
 
 def room_name(sid):

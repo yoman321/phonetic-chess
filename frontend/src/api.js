@@ -80,3 +80,7 @@ export async function explainMove(sessionId, ply, playerToken) {
   }
   return res.json();
 }
+
+export async function requestAiTurn() {
+  throw new Error("not implemented"); // stub for the single-player-ai gates
+}

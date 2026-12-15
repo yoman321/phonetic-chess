@@ -15,6 +15,7 @@ vi.mock("../../api", () => ({
   postMove: (...a) => api.current.postMove(...a),
   postSay: (...a) => api.current.postSay(...a),
   explainMove: (...a) => api.current.explainMove(...a),
+  requestAiTurn: (...a) => api.current.requestAiTurn(...a),
 }));
 // react-chessboard needs a real layout to render; the board's position is the
 // only thing these tests read, so stand in for it with an element that carries
@@ -67,8 +68,8 @@ class FakeSocket {
     if (i !== -1) list.splice(i, 1);
   }
 
-  emit(event, payload) {
-    this.emits.push({ event, payload });
+  emit(event, payload, ack) {
+    this.emits.push({ event, payload, ack });
   }
 
   connect() {
@@ -139,6 +140,7 @@ beforeEach(() => {
     // Phase 3: the `?` panel fetches. Every move message these tests push
     // carries one, so the mock has to answer or the panel throws on open.
     explainMove: vi.fn().mockResolvedValue({ intent: "", rationale: "" }),
+    requestAiTurn: vi.fn().mockResolvedValue({ scheduled: true }),
   };
   sessionStorage.clear();
 });
@@ -284,5 +286,74 @@ describe("presence-table invariant 11 — a game past its deadline", () => {
     await act(async () => socket.fire("game_ended"));
 
     expect(screen.getByText(/game ended/i)).toBeTruthy();
+  });
+});
+
+/* plans/single-player-ai.md, G16. */
+describe("single-player-ai G16 — the AI game nudges after the join ack", () => {
+  const AI_SESSION = {
+    id: SESSION_ID,
+    fen: START_FEN,
+    pgn: "",
+    status: "active",
+    evalCp: 0,
+    both_joined: true,
+    ai_color: "white",
+  };
+
+  const lastJoin = () =>
+    socket.emits.filter((e) => e.event === "join_session").at(-1);
+
+  it("shows the AI intro and nudges once per acked join", async () => {
+    api.current.getSession = vi.fn().mockResolvedValue(AI_SESSION);
+    api.current.joinSession = vi.fn().mockResolvedValue({
+      color: "black",
+      playerToken: "tok-black",
+      opponentJoined: true,
+    });
+
+    renderGame();
+    await waitForSocketEffect(socket);
+    expect(
+      screen.getByText("You're black. The AI plays white and moves first."),
+    ).toBeTruthy();
+
+    await act(async () => socket.serverConnect());
+    expect(api.current.requestAiTurn).toHaveBeenCalledTimes(0);
+    expect(typeof lastJoin().ack).toBe("function");
+
+    await act(async () => lastJoin().ack(true));
+    await waitFor(() =>
+      expect(api.current.requestAiTurn).toHaveBeenCalledTimes(1),
+    );
+    expect(api.current.requestAiTurn).toHaveBeenCalledWith(
+      SESSION_ID,
+      "tok-black",
+    );
+    expect(api.current.getSession).toHaveBeenCalledTimes(2);
+
+    await act(async () => socket.serverClose());
+    await act(async () => socket.serverConnect());
+    await act(async () => lastJoin().ack(true));
+    await waitFor(() =>
+      expect(api.current.requestAiTurn).toHaveBeenCalledTimes(2),
+    );
+
+    // A two-player game, same component: no ack, no nudge.
+    cleanup();
+    socket = new FakeSocket();
+    socketRef.current = socket;
+    api.current.getSession = vi.fn().mockResolvedValue({
+      ...AI_SESSION,
+      ai_color: null,
+    });
+    api.current.requestAiTurn = vi.fn().mockResolvedValue({ scheduled: true });
+    renderGame();
+    await waitForSocketEffect(socket);
+    await act(async () => socket.serverConnect());
+
+    expect(socket.emitCount("join_session")).toBe(1);
+    expect(lastJoin().ack).toBeUndefined();
+    expect(api.current.requestAiTurn).toHaveBeenCalledTimes(0);
   });
 });
