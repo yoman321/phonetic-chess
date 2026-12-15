@@ -12,7 +12,7 @@ Plans written before this change use the old role and status format (`Status: dr
 
 ## Next step
 
-The user reads `docs/project.md`, above all the Invariants list, and corrects anything wrong. Then commit this branch and open a pull request.
+The user reviews pull request #1 (https://github.com/yoman321/phonetic-chess/pull/1), above all the Invariants list in `docs/project.md`, and merges it. Verify passed on `chore/agent-kit`: 254 backend passed, 11 live-provider skips; 17 frontend passed; lint and build clean.
 
 ## Needs the user
 
