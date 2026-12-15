@@ -187,7 +187,7 @@ Room name is `session:<sid>` (`helpers.py:17`).
   and given no reason.
 - **server → client** `move` — the full post-move payload: `fen`, `pgn`, `status`,
   `ply`, `uci`, `san`, `evalCp`, plus (say-moves and AI LLM moves) `text`,
-  `tone_summary`, `priorTone`. An AI move's `text` is its mood. Explanations arrive only through the explanation route.
+  `tone_summary`, `priorTone`. An AI move's `text` is its chat line, or its mood when the model gave none. Explanations arrive only through the explanation route.
 - **server → client** `thinking` — `{on, side, status}` where status is `thinking`
   or `retrying`, driving the opponent's typing dots and the mover's own subscript.
   Emitted under a `finally`, so the `on:false` always arrives.
@@ -273,7 +273,15 @@ which plays the AI's opening move when the human is black and recovers a turn a
 restart lost. `ai_turn` takes the same `FOR NO KEY UPDATE` row lock as
 `say_move` and re-checks it is the AI's turn under it, so at most one AI move is
 played per ply. It picks a random mood from `AI_MOODS`, the six words the move
-prompt knows, and calls `pick_move_with_llm` with it as the message. If that
+prompt knows, and calls `pick_ai_move_with_llm` with it as the message. That
+is the same validation and retry loop as a human's phrase, with its own prompt
+(`build_ai_move_prompt`): the answer adds a `say` field, one casual line to the
+opponent in that mood. `_clean_say` collapses whitespace, strips wrapping quotes
+and caps it at `AI_SAY_MAX_CHARS` (140). The line is the move's `text`; with no
+usable line, the mood is. A missing line never retries. The line is not stored
+in `moves` or `llm_calls` (only in the attempt's `raw_content`), and
+`player_text` stays the mood, so "?" explains the mood. A human's `say_move`
+keeps `pick_move_with_llm` and its prompt, which has no `say` field. If that
 call raises, the AI plays the first move of `rank_moves`, stored like a manual
 move (NULL explanation context, no call log). That is the AI-turns-only
 exception to the legal-move invariant in `docs/project.md`.

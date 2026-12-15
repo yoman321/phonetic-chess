@@ -1,33 +1,31 @@
 # Handoff
 
-_Last updated: 2026-12-15 (single-player-ai)._
+_Last updated: 2026-12-15 (ai-chat-voice)._
 
 ## Current work
 
-Feature `single-player-ai`: a single-player game against the AI. Plan: `plans/single-player-ai.md` (frozen). The AI rolls a random mood and picks its move through the same Groq LLM path a human phrase uses. If Groq fails, it plays the first move of `rank_moves`.
+Feature `ai-chat-voice`: in a single-player game the AI now says a short, casual line in chat instead of its bare mood word. Plan: `plans/ai-chat-voice.md` (frozen).
 
-User's words (2026-12-15): "the game right now only allows for a 2 player game, make it so that there is an option to play single player against the AI, the mood can be random for the AI, add this option in the FE to select, and handle it in the backend".
+User's words (2026-12-15): "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have".
 
-Decided by the user in chat, 2026-12-15:
-- The AI uses Groq, one paid call per AI move: "use the same LLM api we're using, which is groq right now free tier".
-- Fallback move when Groq fails on an AI turn: a narrow "AI turns only" exception to the legal-move invariant, now written into `docs/project.md`.
-- The server-held `ai:` token and `POST /sessions/<sid>/ai-turn`: "Yes, go ahead".
+How it works: `ai_turn` calls the new `llm.pick_ai_move_with_llm`. Its prompt (`build_ai_move_prompt`) asks for one more JSON field, `say`, in the same Groq call that picks the move. No extra paid call. `_clean_say` trims it and caps it at 140 characters. The `move` event's `text` is the line, or the mood if the line is missing. A human's `say_move` keeps `pick_move_with_llm` and its prompt, byte for byte.
 
-Branch `single-player-ai` is cut from `chore/agent-kit`, not `main`, because `main` does not have the agent kit yet (pull request #1, https://github.com/yoman321/phonetic-chess/pull/1, is still open). The pull request for this feature targets `chore/agent-kit` so its diff shows only this work.
+Branch `ai-chat-voice` is cut from `single-player-ai`, whose pull request is still open against `chore/agent-kit`. This pull request targets `single-player-ai`, so its diff shows only this work.
 
 ## Where it stands
 
-Done: plan, grade, decisions, gates (26 backend + 2 frontend gate tests, all seen failing first, commit d5a0e77), backend, frontend, docs. Verify passed: 280 backend passed, 11 live-provider skips only; 20 frontend passed; lint and build clean. Typecheck and backend lint do not exist (`docs/project.md`).
+Done: plan, grade (1 medium, 5 low), decisions (all applied), gates (15 new tests + 8 moved, all seen failing first, commit e7ab10d), build (`llm.py`, `sessions_ops.py`), docs (`docs/architecture.md`, new invariant in `docs/project.md`, `BACKLOG.md`).
 
-Checked by hand in the browser against the test database with a fake Groq key: "Play the AI" as black, the AI opened with d4 by itself, answered e5 with dxe5. Both AI moves were the Sunfish fallback, because Groq was unreachable. The real Groq path is covered only by fakes.
+Verify passed: backend 295 passed, 11 skips (all live-provider); frontend 20 passed; lint and build clean. Typecheck and backend lint do not exist (`docs/project.md`).
 
-Build review: 3 low findings, decided in `plans/single-player-ai.impl-review.md` (1 applied, 1 moved to `BACKLOG.md`, 1 rejected). Verify re-run after the fix: same results.
+Not checked: the real Groq voice. Fakes cover the code paths, not how the lines read. That needs a paid run.
 
 ## Next step
 
-The user reviews the pull request for `single-player-ai` (base `chore/agent-kit`). Merge #1 first; then GitHub retargets this one to `main`.
+Build review (`build-reviewer`), then push and open the pull request against `single-player-ai`.
 
 ## Needs the user
 
-- Pull request #1 is still open (agent kit). Its Invariants list needs the user's check.
-- Live check done 2026-12-15 with a new Groq key: 5 moves as black against the AI on the test database. All 6 AI moves went through Groq on the first try, each with a mood in chat (confident, playful, confident, bold, cautious, confident). 0 fallbacks, 7 `llm_calls` rows (6 AI + 1 phrase), the "?" explanation worked on an AI move, and 0 AI tokens in the logs. Nothing left to check by hand.
+- Pull requests for `chore/agent-kit` (#1) and `single-player-ai` are still open. Merge order: #1, then `single-player-ai`, then this one.
+- A live check with a real Groq key, to hear how the AI actually talks. A few paid calls.
+- Known gap (A3 in the plan): the bubble shows the line, but "?" explains the mood word.

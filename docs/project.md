@@ -135,6 +135,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - `backend/schema.sql` only adds tables and indexes, and is safe to re-run on a database with data.
 - Compose publishes the frontend on `127.0.0.1:8080` only and gives the backend no host port. Caddy is the only public face.
 - The backend runs one gunicorn worker. Flask-SocketIO has no message queue, so a second worker would split rooms.
+- An AI chat line comes from the AI's one move call, is at most 140 characters, and never causes a retry or an extra call.
 - At most one AI move is played per AI ply: `ai_turn` re-checks the turn under the row lock. The AI's `ai:` token never leaves the server: never returned, logged or broadcast.
 - An idle game is refused, never deleted. `join_session` checks the idle deadline before it inserts the socket's connection row.
 
