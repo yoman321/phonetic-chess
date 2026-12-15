@@ -30,4 +30,4 @@ The user reviews the pull request for `single-player-ai` (base `chore/agent-kit`
 ## Needs the user
 
 - Pull request #1 is still open (agent kit). Its Invariants list needs the user's check.
-- One live game against the real Groq key, to see moods in the chat. Not run here: it costs Groq calls, and the sandbox blocks Groq.
+- **The Groq key in `backend/.env` has expired.** Groq answers 401 `expired_api_key`. Found 2026-12-15 in a 5-move live run against the AI on the test database: every AI move fell back to Sunfish, and a typed phrase showed "Groq is unavailable right now". With a new key, play one game to see the AI's moods in chat; nothing else in the flow failed.
