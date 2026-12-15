@@ -44,7 +44,7 @@ def _persist_call_log(db, call_log):
             llm_calls_q.insert_attempts(cur, call_id, call_log.attempt_rows)
     except Exception:
         logger.exception(
-            "say_move: could_not_persist_llm_call sid=%s", call_log.session_id
+            "persist_call_log: could_not_persist_llm_call sid=%s", call_log.session_id
         )
 
 
