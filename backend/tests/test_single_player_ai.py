@@ -91,6 +91,34 @@ def _recording_llm(monkeypatch, answer=("e7e5", "a tone")):
     return calls
 
 
+def _human_path_spy(monkeypatch):
+    """Records any AI-turn call into the human's entry point, then raises.
+
+    The raise alone proves nothing: ai_turn's `except Exception` swallows it
+    and plays the fallback. So the test asserts this list stays empty. It also
+    keeps an AI turn off the real client while the gates are red.
+    """
+    calls = []
+
+    def _spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise AssertionError("ai_turn reached pick_move_with_llm")
+
+    monkeypatch.setattr(sessions_ops, "pick_move_with_llm", _spy)
+    return calls
+
+
+def _recording_ai_llm(monkeypatch, answer=("e7e5", "a tone", "a line")):
+    calls = []
+
+    def _fake(*args, **kwargs):
+        calls.append((args, kwargs))
+        return answer
+
+    monkeypatch.setattr(sessions_ops, "pick_ai_move_with_llm", _fake)
+    return calls, _human_path_spy(monkeypatch)
+
+
 def _assert_balanced(socketio, side):
     events = socketio.events("thinking")
     assert len(events) >= 1
@@ -185,11 +213,12 @@ def test_g4_say_move_schedules_an_ai_turn_only_in_an_ai_game(monkeypatch):
 
 def test_g5_ai_turn_plays_one_llm_move_with_a_random_mood(socketio, monkeypatch):
     assert tuple(sessions_ops.AI_MOODS) == SIX_MOODS
-    calls = _recording_llm(monkeypatch)
+    calls, human_calls = _recording_ai_llm(monkeypatch)
     cursor = FakeCursor(_ai_game(), last_move_row=E4_ROW)
 
     sessions_ops.ai_turn(_db(cursor), socketio, "sess0001")
 
+    assert human_calls == []
     assert len(calls) == 1
     args, kwargs = calls[0]
     mood = args[0]
@@ -200,7 +229,7 @@ def test_g5_ai_turn_plays_one_llm_move_with_a_random_mood(socketio, monkeypatch)
     assert len(moves) == 1
     assert moves[0]["ply"] == 2
     assert moves[0]["uci"] == "e7e5"
-    assert moves[0]["text"] == mood
+    assert moves[0]["text"] == "a line"
 
     params = _moves_insert(cursor)
     assert params[5] == mood            # player_text
@@ -227,13 +256,15 @@ def _failing_llm(error):
 def test_g6_a_failed_llm_call_plays_the_first_ranked_legal_move(
     socketio, monkeypatch, error
 ):
-    monkeypatch.setattr(sessions_ops, "pick_move_with_llm", _failing_llm(error))
+    monkeypatch.setattr(sessions_ops, "pick_ai_move_with_llm", _failing_llm(error))
+    human_calls = _human_path_spy(monkeypatch)
     cursor = FakeCursor(_ai_game(), last_move_row=E4_ROW)
     board = chess.Board(AFTER_E4)
     expected = rank_moves(board)[0][0]
 
     sessions_ops.ai_turn(_db(cursor), socketio, "sess0001")
 
+    assert human_calls == []
     moves = socketio.events("move")
     assert len(moves) == 1
     assert moves[0]["uci"] == expected
@@ -305,7 +336,7 @@ def test_g8_ai_turn_does_nothing_unless_it_is_the_ais_turn(
     case, monkeypatch
 ):
     _name, row = case
-    calls = _recording_llm(monkeypatch)
+    calls, human_calls = _recording_ai_llm(monkeypatch)
 
     # Positive control: the same setup at the AI's turn does act, so a stub
     # that does nothing cannot pass the no-op half below.
@@ -320,6 +351,7 @@ def test_g8_ai_turn_does_nothing_unless_it_is_the_ais_turn(
     cursor = FakeCursor(row, last_move_row=E4_ROW)
     sessions_ops.ai_turn(_db(cursor), socket, "sess0001")
     assert len(calls) == 1
+    assert human_calls == []
     assert _statements(cursor, "INSERT") == []
     assert _statements(cursor, "UPDATE") == []
     assert socket.emits == []

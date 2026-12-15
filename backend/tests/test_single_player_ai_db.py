@@ -14,6 +14,7 @@ from flask_socketio import SocketIOTestClient
 from controller_operations import sessions_ops
 from controller_operations.helpers import AI_TOKEN_PREFIX
 from tests.conftest import RUN_ID, FakeSocketIO, Latch
+from tests.test_single_player_ai import _human_path_spy
 
 pytestmark = pytest.mark.integration
 
@@ -101,9 +102,10 @@ def test_g13_two_concurrent_ai_turns_play_one_move(app_module, pgdb, cleanup, mo
         calls.append(args)
         if len(calls) == 1:
             latch.wait_here()
-        return ("e7e5", "a tone")
+        return ("e7e5", "a tone", None)
 
-    monkeypatch.setattr(sessions_ops, "pick_move_with_llm", _parked)
+    monkeypatch.setattr(sessions_ops, "pick_ai_move_with_llm", _parked)
+    human_calls = _human_path_spy(monkeypatch)
     errors = []
 
     def _run():
@@ -128,6 +130,7 @@ def test_g13_two_concurrent_ai_turns_play_one_move(app_module, pgdb, cleanup, mo
     second.join(timeout=10)
 
     assert errors == []
+    assert human_calls == []
     assert len(calls) == 1
     with pgdb.cursor() as cur:
         cur.execute("SELECT count(*) AS n FROM moves WHERE session_id = %s", (sid,))

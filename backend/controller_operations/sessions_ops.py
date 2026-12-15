@@ -25,7 +25,12 @@ from controller_operations.helpers import (
     room_name,
     status_from_board,
 )
-from controller_operations.llm import CallLog, explain_move_with_llm, pick_move_with_llm
+from controller_operations.llm import (
+    CallLog,
+    explain_move_with_llm,
+    pick_ai_move_with_llm,  # stub for the ai-chat-voice gates: unused until the build
+    pick_move_with_llm,
+)
 from controller_operations.presence import IDLE_TTL_SECONDS
 from error_logger import logger
 from queries import connections as connections_q

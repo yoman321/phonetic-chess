@@ -308,6 +308,33 @@ def pick_move_with_llm(
     )
 
 
+# stub for the ai-chat-voice gates
+AI_SAY_MAX_CHARS = 0
+# stub for the ai-chat-voice gates
+_MOOD_MAP = ""
+
+
+def _clean_say(value):
+    # stub for the ai-chat-voice gates
+    return None
+
+
+def build_ai_move_prompt(
+    mood, fen, candidates, prior_tone_summary="", last_move=None,
+):
+    # stub for the ai-chat-voice gates
+    return "", ""
+
+
+def pick_ai_move_with_llm(
+    mood, fen, candidates, prior_tone_summary="", last_move=None,
+    valid_ucis=None, on_retry=None, log=None, normalize=None,
+    _client_override=None, _sleeper=None,
+):
+    # stub for the ai-chat-voice gates
+    raise NotImplementedError("pick_ai_move_with_llm")
+
+
 def explain_move_with_llm(text, fen, prior_tone, uci, san):
     """Explain a committed move; return (intent, rationale, usage)."""
     system = (
