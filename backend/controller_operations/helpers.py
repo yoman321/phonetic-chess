@@ -17,11 +17,18 @@ def new_player_token():
 
 
 def new_ai_token():
-    raise NotImplementedError  # stub for the single-player-ai gates
+    """The AI seat's token. Held by the server only, never sent anywhere."""
+    return AI_TOKEN_PREFIX + secrets.token_urlsafe(24)
 
 
 def ai_color(row):
-    raise NotImplementedError  # stub for the single-player-ai gates
+    """"white", "black" or None. Strings, not chess.WHITE/BLACK: chess.BLACK is
+    False, so a truthiness test would read a black AI as no AI."""
+    if (row["white_token"] or "").startswith(AI_TOKEN_PREFIX):
+        return "white"
+    if (row["black_token"] or "").startswith(AI_TOKEN_PREFIX):
+        return "black"
+    return None
 
 
 def room_name(sid):
