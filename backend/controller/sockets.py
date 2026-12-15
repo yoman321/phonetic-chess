@@ -18,9 +18,12 @@ def register_sockets(socketio):
             # reconnecting client sitting in a game, receiving no moves and
             # given no reason — the symptom this design exists to remove.
             emit("game_ended", {"sessionId": sid})
-            return
+            return False
         join_room(room_name(sid))
         track_join(sid, request.sid)
+        # The ack. An AI game's client waits for it before nudging the AI, so
+        # the AI's move is never broadcast to a room the human is not yet in.
+        return True
 
     @socketio.on("disconnect")
     def on_disconnect():

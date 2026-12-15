@@ -1,10 +1,13 @@
 const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:5001";
 
-export async function createSession(color) {
+export async function createSession(color, opponent) {
   const res = await fetch(`${API_BASE}/sessions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ color: color ?? "random" }),
+    body: JSON.stringify({
+      color: color ?? "random",
+      opponent: opponent ?? "human",
+    }),
   });
   if (!res.ok) throw new Error(`createSession failed: ${res.status}`);
   return res.json();
@@ -77,6 +80,24 @@ export async function explainMove(sessionId, ply, playerToken) {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || `explainMove failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+// Asks the server to play the AI's move if it is the AI's turn. Sent after the
+// socket has joined the room, so the AI's move broadcast is not missed.
+export async function requestAiTurn(sessionId, playerToken) {
+  const res = await fetch(
+    `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/ai-turn`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ playerToken }),
+    },
+  );
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `requestAiTurn failed: ${res.status}`);
   }
   return res.json();
 }

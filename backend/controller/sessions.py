@@ -14,7 +14,9 @@ def make_sessions_bp(db, socketio):
     @bp.post("/sessions")
     def create_session():
         data = request.get_json(silent=True) or {}
-        return jsonify(sessions_ops.create_session(db, data.get("color"))), 201
+        return jsonify(sessions_ops.create_session(
+            db, data.get("color"), data.get("opponent")
+        )), 201
 
     @bp.get("/sessions/<sid>")
     def get_session(sid):
@@ -40,6 +42,13 @@ def make_sessions_bp(db, socketio):
         text = (data.get("text") or "").strip()
         token = data.get("playerToken")
         return jsonify(sessions_ops.say_move(db, socketio, sid, text, token))
+
+    @bp.post("/sessions/<sid>/ai-turn")
+    def ai_turn(sid):
+        data = request.get_json(silent=True) or {}
+        return jsonify(
+            sessions_ops.request_ai_turn(db, socketio, sid, data.get("playerToken"))
+        )
 
     @bp.post("/sessions/<sid>/moves/<int:ply>/explain")
     def explain_move(sid, ply):
