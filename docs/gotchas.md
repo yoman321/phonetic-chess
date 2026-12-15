@@ -41,3 +41,5 @@ These come from Claude Code's sandbox on macOS (from the agent kit).
 - In a Claude session, a command is denied that should be allowed → it contains text that `.claude/settings.json` denies (a deny pattern matches anywhere in the command, even inside a quoted string). Reword the command.
 - A skill typed as `/name` does nothing, or opens something else → its name is a built-in command (`/status` is one). Rename the skill folder and its `name:` line; never reuse a built-in command name.
 - In a Claude session, a call to `api.groq.com` fails to connect → the sandbox allows only the hosts in `.claude/settings.json`, and Groq is not one, on purpose: it is a paid call. Ask the user before adding it.
+- In a Claude session, `backend/scripts/testdb.sh up` fails with "could not create shared memory segment: Operation not permitted" → the sandbox blocks Postgres's shared memory. Run `testdb.sh up`, the backend tests and `testdb.sh down` outside the sandbox.
+- `testdb.sh up` fails with "postmaster became multithreaded during startup" in `$TMPDIR/pc-test-db/server.log` → the shell has no locale. Run it with `LC_ALL=en_US.UTF-8`.
