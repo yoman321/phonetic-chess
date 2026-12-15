@@ -1,20 +1,25 @@
 # Handoff
 
-_Last updated: 2026-12-15 (chore/agent-kit)._
+_Last updated: 2026-12-15 (single-player-ai)._
 
 ## Current work
 
-The repo moved to the agent kit. `AGENTS.md` and `CLAUDE.md` are the kit's, and `.claude/` now holds its skills (`triage`, `feature`, `investigate`, `project-status`), agents (`planner`, `plan-grader`, `build-reviewer`) and `settings.json`. The project facts that lived in the old `AGENTS.md` (commands, the no-typecheck decision, verify rules) moved to `docs/project.md`, which also fills in Stack, Style and Invariants from `README.md` and `docs/architecture.md`.
+Feature `single-player-ai`: a single-player game against the AI. The AI rolls a random mood and picks its move through the same Groq LLM path a human phrase uses.
 
-The last feature, `plans/notation-tolerant-moves.md`, is built, reviewed and committed on `main` (b864d44 and before). Its five review findings were rejected by the user on 2026-09-21. Nothing from it is open.
+User's words (2026-12-15): "the game right now only allows for a 2 player game, make it so that there is an option to play single player against the AI, the mood can be random for the AI, add this option in the FE to select, and handle it in the backend".
 
-Plans written before this change use the old role and status format (`Status: draft | reviewed | frozen`, `[open]` findings, provenance lines). They are history. New plans follow `.claude/skills/feature/SKILL.md`.
+Decided by the user in chat, 2026-12-15: the AI uses Groq (`pick_move_with_llm`), one paid call per AI move. Their words: "use the same LLM api we're using, which is groq right now free tier".
+
+Branch `single-player-ai` is cut from `chore/agent-kit`, not `main`, because `main` does not have the agent kit yet (pull request #1, https://github.com/yoman321/phonetic-chess/pull/1, is still open). The pull request for this feature targets `chore/agent-kit` so its diff shows only this work.
+
+## Where it stands
+
+Step 2 (plan): the `planner` agent is writing `plans/single-player-ai.md`.
 
 ## Next step
 
-The user reviews pull request #1 (https://github.com/yoman321/phonetic-chess/pull/1), above all the Invariants list in `docs/project.md`, and merges it. Verify passed on `chore/agent-kit`: 254 backend passed, 11 live-provider skips; 17 frontend passed; lint and build clean.
+Grade the plan with a fresh `plan-grader`, then decide its findings, then gates.
 
 ## Needs the user
 
-- Check the Invariants in `docs/project.md`. They were gathered from `README.md` and `docs/architecture.md`, not stated by the user.
-- Open work is in `BACKLOG.md` (local only, gitignored): the sentiment-matching judge and the retry cap both still need a decision.
+- Pull request #1 is still open (agent kit). Its Invariants list needs the user's check.
