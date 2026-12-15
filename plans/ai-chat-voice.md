@@ -1,6 +1,6 @@
 # The AI talks like a person
 
-_Status: draft 2026-12-15._ Asked by the user, 2026-12-15, right after `plans/single-player-ai.md` shipped: "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have". Branch `ai-chat-voice`, cut from `single-player-ai`.
+_Status: frozen 2026-12-15._ Asked by the user, 2026-12-15, right after `plans/single-player-ai.md` shipped: "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have". Branch `ai-chat-voice`, cut from `single-player-ai`. The pull request targets `single-player-ai` (whose own pull request is still open against `chore/agent-kit`), so its diff shows only this work.
 
 ## Goal
 
@@ -23,7 +23,7 @@ _Status: draft 2026-12-15._ Asked by the user, 2026-12-15, right after `plans/si
   OUT: JSON only, no prose.
        {"uci":"<legal uci>","tone_summary":"<=2 sentences, TONE folded with MSG>","say":"<one casual line>"}
   ```
-  Wording may be tuned while building. G7 pins what must hold.
+  Wording may be tuned while building, except what G7 pins: the `_MOOD_MAP` bytes, the keys, and the SAY clauses "No moves, squares or notation" and "No orders".
 - **`_pick_move_from_messages(..., normalize=None, say_key=None, client=None, sleeper=None)`.** With `say_key` set, a successful attempt returns `(uci, tone_summary, parsed.get(say_key))`. Without it, the return stays `(uci, tone_summary)`, because `pick_move_with_llm` and `plans/machine-readable-move-prompt/run.py:184` unpack two. The say value never raises and never triggers a retry. Validation, retry, backoff and `CallLog` writes are unchanged.
 - **`pick_ai_move_with_llm(mood, fen, candidates, prior_tone_summary="", last_move=None, valid_ucis=None, on_retry=None, log=None, normalize=None, _client_override=None, _sleeper=None)`** mirrors `pick_move_with_llm`: build with `build_ai_move_prompt`, call the loop with `say_key="say"`, and return `(uci, tone_summary, _clean_say(raw_say))`.
 - **`_clean_say(value)`** and **`AI_SAY_MAX_CHARS = 140`**. Not a `str` → `None`. Collapse all whitespace runs to one space and strip. Strip one pair of wrapping `"` or `“ ”`, then strip again. Empty → `None`. Longer than 140: keep the first 139 characters, cut back to the last space in them if there is one, strip, and add `…` (U+2026). The result is never over 140. Why 140: a 20-word line is about 100-120 characters, so the cap is a guard, not the target. It keeps a runaway answer to about three lines in a bubble.
@@ -71,11 +71,17 @@ All fast tier (no SQL changes), in new `backend/tests/test_ai_chat_voice.py`. Ea
 - **G4 — no usable line: the mood, one call, no retry.** Parametrized over say missing, `""`, `"   "`, `null`, `42`, `["hi"]`, with `uci` `"e7e5"`. Asserts: the request's system message contains `"say"`; `client.calls == 1`; 0 `thinking` events with `status == "retrying"`; `text` == mood; `uci == "e7e5"`.
 - **G5 — the retry cap holds.** (a) Replies: illegal `e2e5` with a good say, then `"not json"`, then legal `e7e5` with say `""`. Asserts `client.calls == 3`, `text` == mood, `uci == "e7e5"`. (b) Three illegal replies, each with say `"gotcha"`. Asserts `client.calls == 3`; `uci == rank_moves(board)[0][0]`; no `text` key; `INSERT INTO moves` params 4-7 all `None`; 0 `llm_call` inserts; `"gotcha"` in no payload. Both assert the first request's system message contains `"say"`.
 - **G6 — the two paths stay apart.** Spies on `sessions_ops.pick_move_with_llm` and `sessions_ops.pick_ai_move_with_llm`. `ai_turn` → AI spy 1 call, human spy 0. `say_move(..., "attack", "wtok")` on a two-player game → human spy 1, AI spy 0, payload `text == "attack"`.
-- **G7 — the AI prompt.** For the 20 frozen cases of `test_machine_readable_move_prompt.py`, with each `AI_MOODS` word as the mood: `json.loads(user)` keys equal the human builder's key set (6); `MSG` == mood; `"say"`, `"uci"` and `"tone_summary"` are in the system message; `_MOOD_MAP` is in both builders' system messages verbatim; `"say"` is not in `build_move_prompt`'s system message; `intent` and `rationale` are in neither AI message. `pick_ai_move_with_llm` sends exactly `build_ai_move_prompt`'s bytes, with `max_tokens == 400`. `pick_ai_move_with_llm` holds no f-string and no string constant over 60 characters (the AST check of `test_machine_readable_move_prompt.py:126`).
+- **G7 — the AI prompt.** For the 20 frozen cases of `test_machine_readable_move_prompt.py`, with each `AI_MOODS` word as the mood: `json.loads(user)` keys equal the human builder's key set (6); `MSG` == mood; `"say"`, `"uci"` and `"tone_summary"` are in the system message; the system message contains the SAY clauses `"No moves, squares or notation"` and `"No orders"` verbatim; `llm._MOOD_MAP.startswith("MAP:")`, `"SHIFT:" in llm._MOOD_MAP`, and `llm._MOOD_MAP in EXPECTED_PROMPT[0]` (`test_notation_tolerant_moves.py:252`), so the empty stub cannot pass; `_MOOD_MAP` is in both builders' system messages verbatim; `"say"` is not in `build_move_prompt`'s system message; `intent` and `rationale` are in neither AI message. `pick_ai_move_with_llm` sends exactly `build_ai_move_prompt`'s bytes, with `max_tokens == 400`. `pick_ai_move_with_llm` holds no f-string and no string constant over 60 characters (the AST check of `test_machine_readable_move_prompt.py:126`).
 
 **Stubs for the gate commit,** each commented "stub for the ai-chat-voice gates": `llm.AI_SAY_MAX_CHARS = 0`, `llm._MOOD_MAP = ""`, `llm._clean_say` returns `None`, `llm.build_ai_move_prompt` returns `("", "")`, `llm.pick_ai_move_with_llm` raises `NotImplementedError`, and `sessions_ops` imports it unused.
 
-**Existing tests that move to the new spec in the same commit:** `test_single_player_ai.py` G5 and G8's control patch `pick_ai_move_with_llm` with a 3-tuple `("e7e5", "a tone", "a line")` and patch `pick_move_with_llm` with a spy asserted at 0 calls; G5 expects `text == "a line"`. G6's `_failing_llm` patches `pick_ai_move_with_llm`. `test_single_player_ai_db.py` G13's `_parked` patches `pick_ai_move_with_llm` and returns a 3-tuple. `conftest.no_llm` also spies `pick_ai_move_with_llm`, returning `("e2e4", "tone", None)`, into the same list.
+**Existing tests that move to the new spec in the same commit.** Every moved test that drives `ai_turn` also installs a human-path spy: `sessions_ops.pick_move_with_llm` is replaced by a function that records its call and raises, and the test asserts the record list is empty. Why a record and not only a raise: `ai_turn`'s `except Exception` (`sessions_ops.py:478`) swallows any raise, `AssertionError` included, and plays the fallback. Why at all: in the gate commit `ai_turn` still calls `pick_move_with_llm`; unpatched, it would reach the real `llm._client`, a paid call when `GROQ_API_KEY` is real.
+
+- `test_single_player_ai.py`: G4 (`say_move`) keeps `_recording_llm` exactly as it is. A new helper `_recording_ai_llm(monkeypatch, answer=("e7e5", "a tone", "a line"))` patches `pick_ai_move_with_llm` with a recorder returning that 3-tuple, installs the human-path spy, and returns both record lists. G5 and G8 (control and no-op halves) use it. G5 expects `text == "a line"`.
+- G6: `_failing_llm` patches `pick_ai_move_with_llm`, and the test installs the human-path spy.
+- G7 (the real retry loop) is unchanged: it fakes `llm._client`, so it is safe before and after.
+- `test_single_player_ai_db.py` G13: `_parked` patches `pick_ai_move_with_llm` and returns `("e7e5", "a tone", None)`; the test installs the human-path spy.
+- `conftest.no_llm` also spies `pick_ai_move_with_llm`, returning `("e2e4", "tone", None)`, into the same list.
 
 ## Assumptions
 
@@ -98,6 +104,7 @@ To `BACKLOG.md`: a chat line on fallback moves; a column for the line in `moves`
 3. `sessions_ops.ai_turn`: the new call and `text = say or mood`. Commit.
 4. Docs (Design 5), `BACKLOG.md`, `handoff.md`. Commit.
 5. Verify (`docs/project.md`).
+6. Push `ai-chat-voice` and open the pull request with `--base single-player-ai`. Its still-open list names: voice quality is unmeasured and needs a paid Groq run (A7, Out of scope); and A3, the bubble shows the line while "Move: …" and the "?" card explain the move from the mood word.
 
 ## Review
 
@@ -107,3 +114,12 @@ To `BACKLOG.md`: a chat line on fallback moves; a column for the line in `moves`
 4. **Low** — Done when / Gates. The user's real ask is the voice: casual, no orders, no move names. No gate checks it. G7 only checks that the word "say" is in the prompt. A7 admits there is no filter, and the paid quality run is out of scope. Fix: add a G7 line that the system message contains the SAY clauses "No moves, squares or notation" and "No orders". Then list "voice quality unmeasured, needs a paid run" under still-open in the pull request.
 5. **Low** — Design 2, Storage / A3. The bubble shows the line while "Move: …" and the "?" card explain the mood word. A user will see the two differ. The plan logs this as an assumption, which is enough. Fix: copy A3 into the pull request's open list.
 6. **Low** — Header. The branch is cut from `single-player-ai`, not `main` (the `feature` skill, step 1). The plan does not say which base the pull request targets. Fix: state the base (the `single-player-ai` branch, or `chore/agent-kit` if it is still stacked) so the diff shows only this work.
+
+## Decisions
+
+1. **Applied another way.** Confirmed: G6 (`test_single_player_ai.py:230`) and G13 (`test_single_player_ai_db.py:106`) would leave the real `pick_move_with_llm` live in the gate commit. A raising spy alone does not work: `ai_turn`'s `except Exception` (`sessions_ops.py:478`) swallows `AssertionError` and plays the fallback, so G6 would still pass. Instead every moved `ai_turn` test installs a human-path spy that records and raises, and asserts its record list is empty (Gates, "Existing tests that move").
+2. **Applied.** Confirmed `_recording_llm` (`test_single_player_ai.py:83`) is shared by G4, G5 and G8. G4 keeps it as is; G5 and G8 use a new `_recording_ai_llm` that returns a 3-tuple and installs the human-path spy.
+3. **Applied.** Confirmed `"" in s` is always true. G7 now also asserts `_MOOD_MAP.startswith("MAP:")`, `"SHIFT:" in _MOOD_MAP`, and `_MOOD_MAP in EXPECTED_PROMPT[0]` (`test_notation_tolerant_moves.py:252`).
+4. **Applied.** G7 now pins the SAY clauses "No moves, squares or notation" and "No orders"; Design 1 says those clauses are not tunable; Order of work 6 lists "voice quality unmeasured, needs a paid run" as still open.
+5. **Applied.** A3 is copied into the pull request's still-open list (Order of work 6). No user decision needed: the plan settles it, and the line is spoken in the same mood the card explains.
+6. **Applied.** Header and Order of work 6: the pull request targets `single-player-ai`, whose own pull request is still open against `chore/agent-kit`, so the diff shows only this work.
