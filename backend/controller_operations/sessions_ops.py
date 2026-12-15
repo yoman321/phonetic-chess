@@ -28,7 +28,7 @@ from controller_operations.helpers import (
 from controller_operations.llm import (
     CallLog,
     explain_move_with_llm,
-    pick_ai_move_with_llm,  # stub for the ai-chat-voice gates: unused until the build
+    pick_ai_move_with_llm,
     pick_move_with_llm,
 )
 from controller_operations.presence import IDLE_TTL_SECONDS
@@ -473,7 +473,7 @@ def ai_turn(db, socketio, sid):
                 sid, board.ply() + 1, row["fen"], mood, candidates, prior_tone
             )
             try:
-                chosen_uci, tone_summary = pick_move_with_llm(
+                chosen_uci, tone_summary, say = pick_ai_move_with_llm(
                     mood, row["fen"], candidates, prior_tone, last_move,
                     valid_ucis=all_legal_ucis,
                     on_retry=_on_llm_retry,
@@ -486,8 +486,8 @@ def ai_turn(db, socketio, sid):
                 # board is worse than a quiet engine move. It keeps NULL
                 # explanation context and writes no call log.
                 logger.exception("ai_turn: llm_failed_fallback sid=%s", sid)
-                chosen_uci, tone_summary, mood, call_log = (
-                    candidates[0][0], None, None, None
+                chosen_uci, tone_summary, mood, call_log, say = (
+                    candidates[0][0], None, None, None, None
                 )
             if chosen_uci not in all_legal_ucis:
                 raise ValueError(f"ai_turn: not a legal move {chosen_uci!r}")
@@ -525,8 +525,11 @@ def ai_turn(db, socketio, sid):
         "evalCp": evaluate(board),
     }
     if mood is not None:
+        # The chat line is a side output; with none, the mood is still true
+        # data about this move. player_text above stays the mood: it is what
+        # picked the move, so the "?" card explains it.
         payload.update(
-            {"text": mood, "tone_summary": tone_summary,
+            {"text": say or mood, "tone_summary": tone_summary,
              "priorTone": prior_tone or ""}
         )
     socketio.emit("move", payload, to=room_name(sid))
