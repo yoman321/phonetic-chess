@@ -22,7 +22,7 @@ Not checked: the real Groq voice. Fakes cover the code paths, not how the lines 
 
 ## Next step
 
-Build review (`build-reviewer`), then push and open the pull request against `single-player-ai`.
+The user reviews the pull request (base `single-player-ai`). Build review had no findings.
 
 ## Needs the user
 
