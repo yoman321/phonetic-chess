@@ -6,7 +6,7 @@ CLI, so it is skipped unless both flags are set:
     (cd backend && LLM_LIVE=1 JUDGE_LIVE=1 JUDGE_CLI=claude \
         .venv/bin/pytest -q tests/test_machine_readable_move_prompt_live.py)
 
-A skipped run is a skip. It is never a pass — see AGENTS.md section 7.
+A skipped run is a skip. It is never a pass — see docs/project.md, Verify.
 
 The whole benchmark runs once per session:
 

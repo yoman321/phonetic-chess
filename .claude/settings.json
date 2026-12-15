@@ -1,0 +1,45 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push origin main)",
+      "Bash(git push origin main *)",
+      "Bash(git push * main)",
+      "Bash(git push * main:main*)",
+      "Bash(git push * HEAD:main*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f *)",
+      "Bash(git push * +*)",
+      "Bash(*LLM_LIVE=1*)",
+      "Bash(*JUDGE_LIVE=1*)",
+      "Read(./.env)",
+      "Edit(./.env)",
+      "Read(./backend/.env)",
+      "Edit(./backend/.env)",
+      "Edit(./AGENTS.md)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "network": {
+      "allowedDomains": [
+        "github.com",
+        "api.github.com",
+        "*.githubusercontent.com",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "registry.npmjs.org"
+      ],
+      "deniedDomains": [
+        "api.anthropic.com",
+        "*.anthropic.com"
+      ],
+      "allowLocalBinding": true,
+      "allowUnixSockets": [
+        "/var/run/docker.sock",
+        "~/.docker/run/docker.sock"
+      ]
+    }
+  }
+}

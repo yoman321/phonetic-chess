@@ -31,3 +31,15 @@ Removed 2026-09-09, cause fixed by Phase 4 of `plans/live-game-integrity.md`
 row lock, three-or-more concurrent operations wedging in `Transaction.__exit__`,
 and the `statement timeout` warning in integration teardown. The full suite now
 runs in under a second with no warnings.
+
+These come from Claude Code's sandbox on macOS (from the agent kit).
+
+- In a Claude session, `git checkout` or `git stash` fails with "unable to unlink 'AGENTS.md': Operation not permitted" → the sandbox keeps `AGENTS.md` read-only. Run that git command in your own terminal.
+- In a Claude session, `gh` fails with "x509: OSStatus -26276" → the sandbox blocks the macOS certificate check for Go tools. Run `gh` outside the sandbox.
+- In a Claude session, `git push -u` prints "could not lock config file .git/config: Operation not permitted" → the sandbox blocks `.git/config`; the push itself worked. Ignore it, or set the upstream in your own terminal.
+- In a Claude session, a shell command that writes under `.claude/skills/` or `.claude/agents/` fails with "Operation not permitted" → the sandbox blocks those folders for shell commands. Use the Edit or Write tool, which works there.
+- In a Claude session, a command is denied that should be allowed → it contains text that `.claude/settings.json` denies (a deny pattern matches anywhere in the command, even inside a quoted string). Reword the command.
+- A skill typed as `/name` does nothing, or opens something else → its name is a built-in command (`/status` is one). Rename the skill folder and its `name:` line; never reuse a built-in command name.
+- In a Claude session, a call to `api.groq.com` fails to connect → the sandbox allows only the hosts in `.claude/settings.json`, and Groq is not one, on purpose: it is a paid call. Ask the user before adding it.
+- In a Claude session, `backend/scripts/testdb.sh up` fails with "could not create shared memory segment: Operation not permitted" → the sandbox blocks Postgres's shared memory. Run `testdb.sh up`, the backend tests and `testdb.sh down` outside the sandbox.
+- `testdb.sh up` fails with "postmaster became multithreaded during startup" in `$TMPDIR/pc-test-db/server.log` → the shell has no locale. Run it with `LC_ALL=en_US.UTF-8`.
