@@ -1,296 +1,123 @@
 # AGENTS.md
 
-Follow literally. Ambiguous → stop and ask. Never infer intent.
+Read fully before writing code.
 
-## 0. Session start
+## Files
 
-1. Read `AGENTS.md`, `handoff.md`.
-2. Identify your role from the prompt. Not stated → STOP.
-3. Read your role's `reads`. Check `requires`. Unmet → STOP.
-4. Record the current commit sha as `base`.
-5. One role per session. Never take two.
+- `AGENTS.md` — these rules. Fixed: agents never change it.
+- `docs/project.md` — commands, stack, style, invariants. Read it fully. Agents keep it current.
+- `plans/<feature>.md` — spec for the current work. Plan findings go in the same file, under `## Review`. What was done with each finding goes under `## Decisions`, after it.
+- `handoff.md` — where the work stands, next step. Overwritten each session.
+- `BACKLOG.md` — work not yet started.
+- `README.md` — human setup.
+- `docs/gotchas.md` — known issues, symptom → fix. Read it if it exists. Delete entries whose cause is fixed.
+- `.claude/skills/` — the step-by-step workflows. `triage` starts every request. `feature` takes one feature from plan to pull request. This file wins if they disagree.
 
-## 1. Roles
+## Sessions
 
-### Plan
-```
-model:    opus-5
-requires: —
-reads:    AGENTS.md, handoff.md, code
-writes:   plans/<feature>.md § spec
-done:     every invariant stated; phases numbered; Status: draft
-```
+Start every request with the `triage` skill. Build with the `feature` skill. One session takes a feature from plan to pull request, in this order: plan (`planner`), grade (fresh `plan-grader`), decide findings (`planner`, checked by the main agent), gates, build, review (fresh `build-reviewer`), fix and ship. Do not stop between steps. Stop only for "Stop and ask" below.
 
-### Grade the plan
-```
-model:    sol            # must differ from the plan's provenance model
-requires: Status: draft
-reads:    plans/<feature>.md, code
-writes:   plans/<feature>.md plan body + § "## Plan review"
-done:     needed revisions written into the plan; review section replaced whole; Status set to reviewed
-```
+- Read `handoff.md` first. Rewrite it whole before ending. Never append to it.
+- Write all output to disk as you go. A session can stop at a usage limit. `handoff.md` must let the next session pick up from there.
+- Graders are fresh subagents. Give them file paths, not your reasoning. Never grade in the context that wrote the work.
+- Every finding is applied or rejected with a reason, under `## Decisions`. A finding that hits "Stop and ask" goes to the user.
+- The plan freezes once its findings are decided. Never edit it while building against it.
+- Several tasks: those that edit different files run at the same time, each in its own session and worktree. Those that edit the same files run one after another. A plan that touches a file another running task owns → stop and ask.
 
-### Write the gates
-```
-model:    opus-5
-requires: Status: frozen
-reads:    plans/<feature>.md
-writes:   tests only
-done:     every gate run and observed failing for missing behavior
-```
+## Stop and ask
 
-### Build
-```
-model:    sol
-requires: Status: frozen, gates failing
-reads:    plans/<feature>.md, tests
-writes:   code
-done:     every phase built before any test is run; §7 run in full; every failure reported
-```
+Stop and ask the user before any of these. Say what you need and why, in one message. Everything else: decide, log it, go on.
 
-Build, in this order, every time:
+- Security: login, auth, sessions, permissions, OAuth tokens, keys, encryption, CORS, anything that could leak user data, anything that makes the API reachable beyond localhost.
+- Money: anything that can charge. A paid API call (`docs/project.md`, Stack, names them). A costlier model or a higher token limit as a default. A new paid service.
+- Dependencies: add, upgrade or remove one.
+- Data loss: a migration that drops or rewrites columns or rows, or deleting data.
+- Invariants: changing or removing any rule under "Invariants" in `docs/project.md`.
+- Product direction: a choice the plan does not settle and a user would notice. A small assumption is not one: state it, log it, go on.
+- Anything "Boundaries" says never to do.
 
-1. **Build all of it.** Every phase of the plan, in order. Do not stop at a phase boundary. Do not run a test yet.
-2. **Test all of it.** Then run the gates and all of §7: `<test-full>`, `<typecheck>`, `<lint>`, `<build>`. Run every one, even after the first failure. Never stop at the first red.
-3. **Report anything wrong.** List every failure: what failed, the command, the pasted output, and which phase or file it points at. Name anything you built that you are unsure of. Name anything in the plan that turned out wrong or missing.
+## Tests first
 
-Rules for step 3:
-- Report failures. Never hide, skip, or explain one away.
+- After the plan freezes, the first code written is its gates. Commit them alone, before any implementation.
+- Derive gates from the plan's invariants, not from an implementation.
+- Run each gate. Show it failing. Confirm it fails for missing behavior — not a typo, missing import, or unbuilt fixture.
+- A gate that passes before the work exists is not a gate. Treat it as a plan defect: fix the plan, re-grade, log it.
 - Never relax, skip, or delete a gate to reach green.
-- All of §7 green and nothing unsure → say so plainly in one line. Do not pad it.
-- Anything still red after 3 attempts with no gate changing state → STOP (§2), write the failures into `handoff.md`, report. Do not push through.
+- Assert the invariant, not the shape.
 
-### Review the build
-```
-model:    opus-5         # must differ from the build's provenance model
-requires: §7 passes
-reads:    plans/<feature>.md, diff vs base recorded by Build
-writes:   plans/<feature>.md § "## Build review"
-done:     section replaced whole
-```
+## Verification
 
-Rules:
-- Every session rewrites `handoff.md` whole before ending. Never append.
-- Write all output to disk before the session ends.
-- Build every phase in order before running any gate or test. Do not stop at phase boundaries.
-- One feature, one active session. Two sessions never write one file.
-- Grading sessions may revise the plan body and replace their own review section. They do not write code or tests.
+Done requires all of: gates observed failing before the change, then the verify commands in `docs/project.md` (`test-full`, `typecheck`, `lint`, `build`) pass.
 
-## 2. STOP conditions
+A clean review is not verification.
 
-Stop. Rewrite `handoff.md`. Report. Do not push through.
+Handing off with a failure: name it, paste the output.
 
-```
-plan Status ≠ role requires          → STOP, name the status found
-provenance model == your model       → STOP, do not grade your own output
-3 post-build test attempts, no gate changed state → STOP, name what you tried and observed
-gate is wrong                        → STOP, never edit a gate
-gate passes before work exists       → STOP, report as plan defect
-plan is wrong outside Plan/Grade     → STOP, never work around it
-product decision needed              → STOP, state options, do not pick
-about to write outside role.writes   → STOP
-```
+When all of that passes: push the feature branch and open a pull request. Its body lists what changed, every finding with its decision, every assumption made, and what is still open. The pull request is where the user checks the work.
 
-## 3. Files
+**Without asking:** read files, read-only diagnostics, any command under "Commands" in `docs/project.md`, start or restart the dev server.
 
-```
-AGENTS.md            these rules
-plans/<feature>.md   spec + plan review + build review. One file per feature.
-handoff.md           state, next step. Rewritten whole each session.
-BACKLOG.md           not started. Out-of-scope findings go under "Found while working".
-README.md            human setup
-docs/gotchas.md      symptom → fix, one line each. Delete entries whose cause is fixed.
-```
+**Ask first:** writes outside the repo, spending money, publishing (except pushing a feature branch and opening a pull request), deploying, production data.
 
-## 4. Formats
+## Scope
 
-Provenance — first line of every write to `plans/<feature>.md` and `handoff.md`:
-```
-<!-- role: <role> | model: <model-id> | base: <sha> | date: <YYYY-MM-DD> -->
-```
+- No product-direction change without a user decision. Need an assumption → state it, continue.
+- Smallest change that fully satisfies the task.
+- No drive-by renames, unrelated refactors, or reformatting.
+- Match surrounding idiom, naming, and comment density.
+- No new dependency where ~20 lines of local code would do.
+- Secrets stay server-side. Never in client code, bundles, or logs.
+- Out-of-scope findings → `BACKLOG.md`, under "Found while working".
 
-`plans/<feature>.md` header:
-```
-<!-- provenance -->
-Status: draft | reviewed | frozen
-Phases: <n>
-```
-```
-draft     Plan is being written. Only Plan and Grade may read or edit it.
-reviewed  A grading session revised the plan and wrote "## Plan review". Findings may remain open.
-frozen    Human resolved every finding and set this. ONLY A HUMAN SETS frozen.
-          Requires zero [open] findings.
-```
+## Libraries
 
-Finding — one per line, both review sections:
-```
-- [open] high — src/auth/session.ts:42 — refresh races the revoke check, so a revoked token survives one cycle — take the lock before the read
-  [state] [severity] — [file:line] — [why it breaks] — [smallest fix]
-```
-```
-state:     [open] → [accepted] | [rejected]. ONLY A HUMAN CHANGES STATE.
-severity:  high = breaks an invariant | med = breaks under a stated condition | low = cost, clarity, drift
-forbidden: praise, summary of the artifact, changing a finding's state, resolving your own
-```
-The Grade role may fix defects directly in the plan body. Its review section lists only issues that remain unresolved.
+Check the lockfile and read the installed source, vendored docs, or `--help` before calling any library API. Never write a call from memory.
 
-`handoff.md` — exact shape, every session:
-```
-# Handoff
-<!-- provenance -->
+## Assertions
 
-Feature:  <name>          Plan: plans/<name>.md      Status: <draft|reviewed|frozen>
-Phase:    <n> of <m> — <name>
+Assert on numbers: widths, counts, timings, actual output. Never on whether something looks right or resembles an expected shape.
 
-State:    <done / half-done, 2-3 lines>
-Next:     <single next action, startable from cold>
-Blocked:  <none | what, and what unblocks it>
-Gates:    <pass>/<total>. Failing: <names> + pasted output
-Verified: <commands run> → <results>
-```
+## Before ending a session
 
-## 5. Commands
+Update what your work invalidated:
 
-Each half is a subshell: chaining bare `cd`s would resolve the second relative
-to the first.
+- decision made, or plan deviated from → `handoff.md`
+- direction, scope or rules changed → `handoff.md`
+- setup, commands, routes or env vars changed → `README.md`
+- commands, stack, style or invariants changed → `docs/project.md`
+- something cost over ten minutes and the cause was non-obvious → `docs/gotchas.md`, one line, symptom → fix. Create the file if it doesn't exist.
 
-```bash
-# <setup>
-(cd backend && python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt)
-(cd frontend && npm install)
-
-# <test-fast>     unit only, no database
-(cd backend && .venv/bin/pytest -q -m "not integration")
-(cd frontend && npm test)
-
-# <test-full>     includes the Postgres-backed tier
-backend/scripts/testdb.sh up
-(cd backend && .venv/bin/pytest -q)
-(cd frontend && npm test)
-backend/scripts/testdb.sh down
-
-# <test-single>
-(cd backend && .venv/bin/pytest -q tests/test_say_move_indicator.py::test_indicator_clears_on_success)
-(cd frontend && npm test -- -t "emits join_session on every connect")
-
-# <typecheck>     none configured — see §7
-# <lint>
-(cd frontend && npm run lint)
-
-# <build>
-(cd frontend && npm run build)
-```
-
-`backend/scripts/testdb.sh` runs a throwaway Postgres on 127.0.0.1:55432, never
-the compose `db` service. Tests marked `integration` are the only ones needing
-it. See `README.md`.
-
-Run without asking: reads, read-only diagnostics, any command above, start/restart dev server.
-Ask first: writes outside the repo, spending money, publishing, deploying, production data.
-
-## 6. Gates
-
-```
-First code after freeze is gates. No implementation in that session.
-Derive from the plan's invariants. Never from an implementation.
-Run each. Show it failing. Confirm it fails for missing behavior — not a typo, missing import, or unbuilt fixture.
-Never relax, skip, or delete a gate to reach green.
-Assert the invariant, not the shape.
-Assert numbers: widths, counts, timings, actual output. Never "looks right" or "resembles".
-```
-
-## 7. Verification
-
-Done requires ALL of:
-```
-1. gates observed failing before the change
-2. <test-full> passes
-3. <typecheck> passes
-4. <lint>      passes
-5. <build>     passes
-```
-The Build role completes every planned phase before running step 2 or any other test or gate.
-Run all five. Do not stop at the first failure. Report every failure you found, not just the first one.
-A clean review is not verification. Handing off with a failure: name it, paste the output.
-
-`<typecheck>` has no command and `<lint>` covers the frontend only: the backend
-has neither a linter nor a type checker, and the frontend is plain JSX with no
-`tsc`. **Decided 2026-09-09: no `ruff`, no `mypy`** — that role is filled by
-review rather than by a tool. So on the backend steps 3 and 4 are satisfied
-vacuously: say so plainly, never report them as passing. A backend change is not
-verified by `<test-full>` alone; read it for the classes of error a type checker
-would have caught — wrong argument names and counts, a `None` reaching something
-that cannot take one, an exception path that is raised but never mapped.
-
-## 8. Scope
-
-```
-No product-direction change without a human decision. Need an assumption → state it, continue.
-Smallest change that fully satisfies the task.
-No drive-by renames, unrelated refactors, or reformatting.
-Match surrounding idiom, naming, comment density.
-No new dependency where ~20 lines of local code would do.
-Secrets stay server-side. Never in client code, bundles, or logs.
-Before calling any library API: read the lockfile and the installed source, vendored docs, or --help. Never write a call from memory.
-```
-
-## 9. Before ending
-
-```
-always                                          → handoff.md, whole, §4 shape
-decision made, or plan deviated from            → handoff.md
-direction, scope, or rules changed              → handoff.md
-setup, commands, routes, env vars changed       → README.md
->10 min lost, cause non-obvious                 → docs/gotchas.md, one line, symptom → fix
-```
-
-## 10. Replies
+## Replies
 
 Talk to me like I am five years old. Small words. Short sentences.
 
-```
-One idea per sentence. Most sentences under 15 words.
-Plainest word that is still correct. "Use" not "utilize". "Fix" not "remediate".
-Real names stay exact — files, functions, flags, errors, commands. Say what they mean right after, in plain words.
-Hard idea → one small everyday picture, one line.
-Lead with the answer. No preamble. No restating the question.
-Match length to the question. Yes/no → yes/no, then the one thing that matters.
-Prose for connected reasoning. Bullets for parallel items. Tables for 3+ things.
-Cut filler openers, hedges, closing re-summaries.
-Say the hard thing plainly: "This won't work. Here is why: X."
-Simple words, not baby talk. No cheering, no emoji, no talking down.
-Never make it less true to make it simple. Truly complicated → say so, then one small step at a time.
-```
+- Lead with the answer. No preamble, no restating the question.
+- One idea per sentence. Most sentences under fifteen words.
+- Use the plainest word that is still correct. "Use" not "utilize". "Fix" not "remediate". "Slow" not "suboptimal performance".
+- A name from the code (a file, a function, a flag, an error) stays exactly as it is. Never simplify a real name. Say what it means right after, in plain words.
+- A hard idea gets a small everyday picture, one line: "A cache is a box where we keep the answer so we don't have to go get it again."
+- Match length to the question. A yes/no gets a yes/no, then the one thing that matters.
+- Prose for connected reasoning. Bullets only for parallel items. Tables only for three or more things.
+- Cut filler openers, hedges, and any closing paragraph that re-summarizes.
+- Say the hard thing plainly: "This won't work. Here is why: X."
+- Simple words, not baby talk. No "oopsie", no cheering, no emoji, no talking down. Say the real thing in easy words.
+- Never make the answer less true to make it simple. If a thing is truly complicated, say so, then take it one small step at a time.
 
-Report after every task, in plain words:
-```
-1. Changed  — which files, and what is different now
-2. Verified — what you ran → what it said
-3. Open     — stubs, things skipped, things that do not work yet
-```
-A test failed → say so and paste what it printed. A step skipped → say so. It works → just say it works.
+After a task, tell me three things in plain words:
 
-## 11. NEVER
+1. What changed — which files, and what is different now.
+2. What was checked — what you ran, and what it said.
+3. What is still open — stubs, things skipped, things that do not work yet.
 
-```
-commit, push, tag, merge, open a pull request
-modify CI config, deploy manifests, release tooling
-add, upgrade, or remove a dependency without approval
-rewrite git history
-write to AGENTS.md
-set Status: frozen
-change a finding's state
-edit a gate
-touch production data or non-local environments
-```
+If a test failed, say so and paste what it printed. If you skipped a step, say so. If it works, just say it works.
 
 ---
 
-## Stack
-<!-- versions; anything non-obvious about the runtime -->
+## Boundaries
 
-## Invariants
-<!-- properties not inferable from the code. State as absolutes. -->
-
-## Style
-<!-- one rule per line + a 3–10 line snippet from real code where a pattern is ambiguous -->
+- You may commit, push a feature branch, and open a pull request. Never push to `main`, merge, tag, or force-push.
+- Before opening a pull request: the verify commands in `docs/project.md` (`test-full`, `typecheck`, `lint`, `build`) all pass, and `handoff.md` is current.
+- Never add, upgrade, or remove a dependency without approval.
+- Never rewrite git history.
+- Never write to `AGENTS.md`. Ask.
+- Never touch production data or non-local environments.

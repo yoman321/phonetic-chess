@@ -1,0 +1,160 @@
+# Project facts
+
+Read fully before writing code, after `AGENTS.md`.
+
+`AGENTS.md` holds the fixed rules: how a session works, when to stop and ask, boundaries. This file holds what changes as the project grows: commands, stack, style, invariants. Keep it current: when your work changes a command, the stack, a style rule or adds a fact, update it in the same pull request.
+
+Changing or removing a rule under "Invariants" is a Stop-and-ask item (`AGENTS.md`). Adding a new invariant is not: state it in the pull request.
+
+How the app works, end to end, is in `docs/architecture.md`. Setup and deployment are in `README.md`.
+
+## Commands
+
+Each half is a subshell: chaining bare `cd`s would resolve the second relative to the first.
+
+```bash
+# setup: first-time install
+(cd backend && python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt)
+(cd frontend && npm install)
+
+# test-fast: unit tests only, no database
+(cd backend && .venv/bin/pytest -q -m "not integration")
+(cd frontend && npm test)
+
+# test-full: every test, with the database
+backend/scripts/testdb.sh up
+(cd backend && .venv/bin/pytest -q -rs)
+(cd frontend && npm test)
+backend/scripts/testdb.sh down
+
+# test-single: one test, verbose, no cache
+(cd backend && .venv/bin/pytest -vv -p no:cacheprovider tests/test_say_move_indicator.py::test_indicator_clears_on_success)
+(cd frontend && npm test -- -t "emits join_session on every connect")
+
+# typecheck: none. See Verify.
+
+# lint: frontend only. See Verify.
+(cd frontend && npm run lint)
+
+# build
+(cd frontend && npm run build)
+```
+
+Dev server and database (allowed without asking):
+
+```bash
+docker compose up --build                        # full stack: db + backend + frontend, http://localhost:8080
+(cd frontend && npm run dev)                     # frontend only, hot reload
+(cd backend && .venv/bin/python application.py)  # backend only, port 5001
+```
+
+A real `GROQ_API_KEY` in `backend/.env` makes every tone move and explanation a paid call. See Stack → Paid calls.
+
+### Verify
+
+Before a pull request (`feature` skill, step 7). Each must exit 0:
+
+```bash
+backend/scripts/testdb.sh up
+(cd backend && .venv/bin/pytest -q -rs)
+(cd frontend && npm test)
+backend/scripts/testdb.sh down
+(cd frontend && npm run lint)
+(cd frontend && npm run build)
+```
+
+`typecheck` has no command, and `lint` covers the frontend only. The backend has no linter and no type checker, and the frontend is plain JSX with no `tsc`. **Decided 2026-09-09: no `ruff`, no `mypy`.** Review fills that role instead of a tool.
+
+- For a backend change, say plainly that typecheck and backend lint did not run. Never report them as passing.
+- `test-full` alone does not verify a backend change. Also read it for what a type checker would catch: wrong argument names or counts, a `None` reaching something that cannot take one, an exception that is raised but never mapped to an `ApiError`.
+
+Check that the database tests ran, not skipped: `-rs` lists every skip with its reason. The only skips allowed are the live-provider tests in `backend/tests/test_machine_readable_move_prompt_live.py` ("needs a real provider and judge"). Any skip that names Postgres or the database means the integration tier did not run. A skipped run is a skip, never a pass.
+
+### Databases
+
+- Test database: `phonetic_chess` on **127.0.0.1:55432**, started by `backend/scripts/testdb.sh`. Throwaway. Use it freely. `backend/tests/conftest.py` forces `DATABASE_URL` to it (or to `TEST_DATABASE_URL`), so the suite never reaches another database.
+- Compose `db` service, volume `db_data`: the user's local game data. Ask before reading it. Never point tests at it.
+- Production: the database on the EC2 host behind https://phoneticchess.duckdns.org. Never touch it.
+
+There is no migration runner. A schema change goes in `backend/schema.sql`, which must stay safe to re-run on a database that has data. See `README.md`, "Applying a schema change".
+
+### Routes
+
+List the API routes:
+
+```bash
+grep -n '@bp\.\(get\|post\)' backend/controller/sessions.py
+```
+
+WebSocket events are handled in `backend/controller/sockets.py`. `docs/architecture.md` (HTTP API, WebSocket events) describes each one; keep it in step with the code.
+
+## Stack
+
+- Backend: Python 3 (Docker image `python:3.12-slim`; local dev has run on 3.14). Flask + Flask-SocketIO, PostgreSQL 16 through psycopg 3, `python-chess` for rules, vendored Sunfish (`backend/vendor/sunfish.py`) for ranking and eval, the `openai` SDK pointed at Groq's OpenAI-compatible endpoint. Code is in `backend/`: `controller/` (HTTP and socket edges) → `controller_operations/` (logic) → `queries/` (SQL only).
+- Frontend: React 19 + Vite, `react-chessboard`, `chess.js`, `socket.io-client`, `react-router-dom`. Code is in `frontend/src/`, one folder per component under `modules/`.
+- Infra: Docker Compose (`db`, `backend`, `frontend`). In production a Caddy reverse proxy on the host fronts it with HTTPS. The backend runs gunicorn with one gevent-websocket worker.
+- Dependencies: backend `backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (`pytest` only); the Docker image also installs `gunicorn`, `gevent` and `gevent-websocket` in `backend/Dockerfile`. Frontend `frontend/package.json`. Nothing else. Lockfiles: `backend/requirements.txt` is pinned (except `openai>=1.30,<2`); `frontend/package-lock.json`. Installed source: `backend/.venv/lib/python3.*/site-packages/` and `frontend/node_modules/`.
+- Paid calls:
+  - Groq. `POST /sessions/<sid>/say` and a cache miss on `POST /sessions/<sid>/moves/<ply>/explain` each call the LLM (`backend/controller_operations/llm.py`), billed per token, whenever `GROQ_API_KEY` is real. Tests use fakes and never reach it.
+  - `LLM_LIVE=1` with `JUDGE_LIVE=1` runs `backend/tests/test_machine_readable_move_prompt_live.py` and the move-prompt benchmark: 60 Groq calls plus a paid judge CLI (`JUDGE_CLI`). Never set them without asking.
+  - Settings that raise the bill: `LLM_MODEL`, `LLM_MAX_TOKENS` (default 400), `LLM_MAX_RETRIES` (default 3), `LLM_REASONING_EFFORT` (default `none`; thinking tokens bill as output).
+  - AWS: the EC2 host, its EBS volume and Elastic IP. Never touch them.
+
+## Style
+
+- Comments say why, briefly.
+- The backend keeps three layers. Controllers parse, delegate and serialize. Operations hold logic, raise `ApiError`, and never import Flask. Queries hold SQL only, one module per table, and no logic.
+- An API error is `ApiError` with a snake_case code and a status, rendered by the one `app_errorhandler` in `backend/controller/sessions.py`:
+
+  ```python
+  with db() as pg, pg.cursor() as cur:
+      row = sessions_q.select_tokens(cur, sid)
+      if not row:
+          logger.error("join_session: not_found sid=%s", sid)
+          raise ApiError("not_found", 404)
+  ```
+
+- Every database operation opens its own short-lived connection through the factory from `backend/db.py`. Never share one connection across operations (`docs/architecture.md`, Structural notes, says why).
+- Sockets only broadcast state. Every change goes over HTTP, then comes back to both players through the room.
+- Tests: backend uses pytest in `backend/tests/`. Fakes by default; tests that need Postgres carry `@pytest.mark.integration`. Frontend uses vitest with Testing Library, `*.test.js(x)` next to the code they test, against a hand-driven fake socket.
+- Before installing a frontend package, read `docs/gotchas.md`: `frontend/.npmrc` sets `legacy-peer-deps=true`.
+
+## Invariants
+
+<!-- Properties that cannot be inferred from the code. State them as absolutes. -->
+
+- A missing value stays null. Never fill it with zero or a guess. (Unknown token counts and SDK retry counts stay NULL in `llm_calls` and `llm_call_attempts`.)
+- Secrets are never logged and never returned by the API. `GROQ_API_KEY` never reaches a log line, an error body or the frontend bundle. A player token goes only to its own player: never into a log line or a socket broadcast.
+- Every move applied to a board is legal. An LLM answer is checked against `python-chess`'s full legal-move set for the position, never only the candidate list. An answer that is not legal is retried, and if none is legal the request fails. Nothing illegal is ever played.
+- `sessions.fen` is the authoritative game state. `pgn` is display-only.
+- `LLM_MAX_RETRIES` is hard-capped at 3.
+- The game never reads analysis tables (`llm_calls`, `llm_call_attempts`, `llm_call_metrics`). A logging or analysis write can fail without changing a move's result or an explanation.
+- Failed or rolled-back moves create no new `llm_calls` rows. `llm_calls.session_id` has no foreign key: call records outlive a deleted game.
+- Manual and old moves keep NULL explanation context. Analysis data is never used to backfill it.
+- The test suite only ever touches the throwaway database on 127.0.0.1:55432 (or `TEST_DATABASE_URL`). Never the compose `db` volume, never production.
+- `backend/schema.sql` only adds tables and indexes, and is safe to re-run on a database with data.
+- Compose publishes the frontend on `127.0.0.1:8080` only and gives the backend no host port. Caddy is the only public face.
+- The backend runs one gunicorn worker. Flask-SocketIO has no message queue, so a second worker would split rooms.
+- An idle game is refused, never deleted. `join_session` checks the idle deadline before it inserts the socket's connection row.
+
+## Models
+
+Which model runs each step of a session (`AGENTS.md` → Sessions). Each agent's model is set in its own file under `.claude/agents/`; change both together.
+
+| Step | Who | Model |
+|---|---|---|
+| Plan, decide findings | `planner` | opus |
+| Grade the plan | `plan-grader` | sonnet |
+| Gates, build, fixes, pull request | main session | the user's own setting |
+| Review the build | `build-reviewer` | sonnet |
+
+## Skills
+
+Reusable workflows in `.claude/skills/<name>/SKILL.md`. Claude picks one by its `description` line; typing `/<name>` forces it. Each follows `AGENTS.md`, which wins if they disagree.
+
+| Skill | Use for | Changes code |
+|---|---|---|
+| `triage` | Any request; always when one message asks for several things. Picks a skill per task and decides what runs in parallel. | No |
+| `feature` | Build or change behavior, plan to pull request. | Yes |
+| `investigate` | "Why does X happen?", a failing test, an error. | No |
+| `project-status` | "What is left?", "What blocks X?", "What next?" | No |

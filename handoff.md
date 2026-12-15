@@ -1,24 +1,20 @@
 # Handoff
-<!-- role: Review the build | model: claude-opus-5 | base: f3980c5998ba3954d5af77c2cd3967a87c89070c | date: 2026-09-21 -->
 
-Feature:  notation-tolerant-moves   Plan: plans/notation-tolerant-moves.md   Status: frozen
-Phase:    4 of 4 — build reviewed, findings closed
+_Last updated: 2026-12-15 (chore/agent-kit)._
 
-State:    The build is reviewed and section 7 is green. The human rejected all five findings
-          on 2026-09-21 — none is high, none blocks the ship. At the human's direction the
-          stale `engine.py` line pointers in docs/architecture.md were fixed anyway (88 to 110,
-          67 to 89), and the say_move walkthrough now names `make_move_normalizer`
-          (`engine.py:15`). No code changed in this session. Nothing is left open.
-Next:     Commit the eight files. Three are new and must be added: backend/tests/
-          test_notation_tolerant_moves.py, plans/notation-tolerant-moves.md,
-          plans/llm-token-optimization/12-notation-rescues.md. Branch first — HEAD is on main.
-Blocked:  none
-Gates:    35/35. Failing: none.
-Verified: `backend/scripts/testdb.sh up` then `(cd backend && .venv/bin/pytest -q)` → 254 passed, 11 skipped
-          (all 11 skips are live-provider tests in test_machine_readable_move_prompt_live.py);
-          `(cd backend && .venv/bin/pytest -q tests/test_notation_tolerant_moves.py)` → 35 passed;
-          `(cd frontend && npm test)` → 17 passed; `(cd frontend && npm run lint)` → clean;
-          `(cd frontend && npm run build)` → built; `git diff --check` → clean. `<typecheck>` has
-          no command; backend lint is vacuous, not passing. The rescue SQL was run against the
-          throwaway Postgres, empty → 0 accepted, 0 rescued, NULL rate, and with four seeded
-          rows → 4 accepted, 2 rescued. Doc-only edits since; no test rerun needed.
+## Current work
+
+The repo moved to the agent kit. `AGENTS.md` and `CLAUDE.md` are the kit's, and `.claude/` now holds its skills (`triage`, `feature`, `investigate`, `project-status`), agents (`planner`, `plan-grader`, `build-reviewer`) and `settings.json`. The project facts that lived in the old `AGENTS.md` (commands, the no-typecheck decision, verify rules) moved to `docs/project.md`, which also fills in Stack, Style and Invariants from `README.md` and `docs/architecture.md`.
+
+The last feature, `plans/notation-tolerant-moves.md`, is built, reviewed and committed on `main` (b864d44 and before). Its five review findings were rejected by the user on 2026-09-21. Nothing from it is open.
+
+Plans written before this change use the old role and status format (`Status: draft | reviewed | frozen`, `[open]` findings, provenance lines). They are history. New plans follow `.claude/skills/feature/SKILL.md`.
+
+## Next step
+
+The user reads `docs/project.md`, above all the Invariants list, and corrects anything wrong. Then commit this branch and open a pull request.
+
+## Needs the user
+
+- Check the Invariants in `docs/project.md`. They were gathered from `README.md` and `docs/architecture.md`, not stated by the user.
+- Open work is in `BACKLOG.md` (local only, gitignored): the sentiment-matching judge and the retry cap both still need a decision.
