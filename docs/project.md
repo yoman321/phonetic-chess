@@ -95,7 +95,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - Infra: Docker Compose (`db`, `backend`, `frontend`). In production a Caddy reverse proxy on the host fronts it with HTTPS. The backend runs gunicorn with one gevent-websocket worker.
 - Dependencies: backend `backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (`pytest` only); the Docker image also installs `gunicorn`, `gevent` and `gevent-websocket` in `backend/Dockerfile`. Frontend `frontend/package.json`. Nothing else. Lockfiles: `backend/requirements.txt` is pinned (except `openai>=1.30,<2`); `frontend/package-lock.json`. Installed source: `backend/.venv/lib/python3.*/site-packages/` and `frontend/node_modules/`.
 - Paid calls:
-  - Groq. `POST /sessions/<sid>/say` and a cache miss on `POST /sessions/<sid>/moves/<ply>/explain` each call the LLM (`backend/controller_operations/llm.py`), billed per token, whenever `GROQ_API_KEY` is real. Tests use fakes and never reach it.
+  - Groq. Every AI move in a single-player game (`ai_turn`, started after a human move or by `POST /sessions/<sid>/ai-turn`), `POST /sessions/<sid>/say` and a cache miss on `POST /sessions/<sid>/moves/<ply>/explain` each call the LLM (`backend/controller_operations/llm.py`), billed per token, whenever `GROQ_API_KEY` is real. Tests use fakes and never reach it.
   - `LLM_LIVE=1` with `JUDGE_LIVE=1` runs `backend/tests/test_machine_readable_move_prompt_live.py` and the move-prompt benchmark: 60 Groq calls plus a paid judge CLI (`JUDGE_CLI`). Never set them without asking.
   - Settings that raise the bill: `LLM_MODEL`, `LLM_MAX_TOKENS` (default 400), `LLM_MAX_RETRIES` (default 3), `LLM_REASONING_EFFORT` (default `none`; thinking tokens bill as output).
   - AWS: the EC2 host, its EBS volume and Elastic IP. Never touch them.
@@ -125,7 +125,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 
 - A missing value stays null. Never fill it with zero or a guess. (Unknown token counts and SDK retry counts stay NULL in `llm_calls` and `llm_call_attempts`.)
 - Secrets are never logged and never returned by the API. `GROQ_API_KEY` never reaches a log line, an error body or the frontend bundle. A player token goes only to its own player: never into a log line or a socket broadcast.
-- Every move applied to a board is legal. An LLM answer is checked against `python-chess`'s full legal-move set for the position, never only the candidate list. An answer that is not legal is retried, and if none is legal the request fails. Nothing illegal is ever played.
+- Every move applied to a board is legal. An LLM answer is checked against `python-chess`'s full legal-move set for the position, never only the candidate list. An answer that is not legal is retried, and if none is legal the request fails. Nothing illegal is ever played. Exception, AI turns only: in a single-player game, when the LLM call for the AI's move raises or returns no legal answer after its retries, the AI plays the first move of `rank_moves` for the position instead, checked against the same full legal set, and the move keeps NULL explanation context. A human's move request still fails. (Approved by the user, 2026-12-15.)
 - `sessions.fen` is the authoritative game state. `pgn` is display-only.
 - `LLM_MAX_RETRIES` is hard-capped at 3.
 - The game never reads analysis tables (`llm_calls`, `llm_call_attempts`, `llm_call_metrics`). A logging or analysis write can fail without changing a move's result or an explanation.
@@ -135,6 +135,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - `backend/schema.sql` only adds tables and indexes, and is safe to re-run on a database with data.
 - Compose publishes the frontend on `127.0.0.1:8080` only and gives the backend no host port. Caddy is the only public face.
 - The backend runs one gunicorn worker. Flask-SocketIO has no message queue, so a second worker would split rooms.
+- At most one AI move is played per AI ply: `ai_turn` re-checks the turn under the row lock. The AI's `ai:` token never leaves the server: never returned, logged or broadcast.
 - An idle game is refused, never deleted. `join_session` checks the idle deadline before it inserts the socket's connection row.
 
 ## Models

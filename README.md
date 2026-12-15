@@ -61,6 +61,12 @@ which is local output and not committed.
    no new analysis rows. Logging can fail without changing the game. Metrics
    come out of a `llm_call_metrics` view; there is no dashboard, just SQL.
 
+Single player: `POST /sessions` with `{"color": ..., "opponent": "ai"}` gives the
+other seat to the AI. The AI moves in the background after each human move, with
+a random mood as its phrase: one Groq call per AI move. `POST
+/sessions/<sid>/ai-turn` with `{"playerToken": "..."}` asks it to move when it is
+its turn; the client sends it after joining the room.
+
 `POST /sessions/<sid>/moves/<ply>/explain` takes `{"playerToken": "..."}` and
 returns `intent` and `rationale`. The move's `player_text`, `pre_move_fen`, and
 `prior_tone` are saved atomically in `moves`; the cached answer also lives there.
