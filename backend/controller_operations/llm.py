@@ -142,17 +142,27 @@ def _content_outcome(exc):
     return "invalid_uci"
 
 
+# One copy for both builders: the AI maps a mood to a move exactly as a
+# human's phrase does, and two copies could drift.
+_MOOD_MAP = (
+    "MAP: aggressive|bold -> captures, checks, sharp threats.\n"
+    "     cautious|sad -> quiet developing or retreating.\n"
+    "     confident -> solid central. playful -> sideline, surprising.\n"
+    "SHIFT: TONE calm and MSG not calm -> the move shows the change.\n"
+)
+
+# A guard, not a target: the prompt asks for under 20 words (~100-120 chars).
+AI_SAY_MAX_CHARS = 140
+
+
 def build_move_prompt(
     text, fen, candidates, prior_tone_summary="", last_move=None,
 ):
     """Return the rendered system and user messages for move selection."""
     system = (
         "ROLE: pick a chess move that expresses MSG, read against the running TONE.\n"
-        "MAP: aggressive|bold -> captures, checks, sharp threats.\n"
-        "     cautious|sad -> quiet developing or retreating.\n"
-        "     confident -> solid central. playful -> sideline, surprising.\n"
-        "SHIFT: TONE calm and MSG not calm -> the move shows the change.\n"
-        "OUT: JSON only, no prose.\n"
+        + _MOOD_MAP
+        + "OUT: JSON only, no prose.\n"
         '     {"uci":"<legal uci>","tone_summary":"<=2 sentences, TONE folded with MSG>"}'
     )
     user = json.dumps({
@@ -166,11 +176,66 @@ def build_move_prompt(
     return system, user
 
 
+def build_ai_move_prompt(
+    mood, fen, candidates, prior_tone_summary="", last_move=None,
+):
+    """Return the system and user messages for an AI move and its chat line.
+
+    Same user shape as build_move_prompt, with the mood as MSG. The "No
+    moves, squares or notation" and "No orders" clauses are pinned by G7.
+    """
+    system = (
+        "ROLE: you are a chess player feeling MSG. Pick a move that expresses "
+        "MSG, read against the running TONE, and say one line to your "
+        "opponent.\n"
+        + _MOOD_MAP
+        + "SAY: everyday chat across the board, like a friend. One short "
+        "sentence, under 20 words, in MSG's mood, reacting to LAST or the "
+        "game. No moves, squares or notation. No orders, no advice.\n"
+        "OUT: JSON only, no prose.\n"
+        '     {"uci":"<legal uci>","tone_summary":"<=2 sentences, TONE folded '
+        'with MSG>","say":"<one casual line>"}'
+    )
+    user = json.dumps({
+        "TONE": prior_tone_summary or None,
+        "LAST": last_move[0] if last_move else None,
+        "MSG": mood,
+        "FEN": fen,
+        "CAND": [uci for uci, _san in candidates],
+        "RULE": "choose CAND; leave it only if none fits MSG; "
+                "tone_summary and say nonempty",
+    }, ensure_ascii=False, separators=(",", ":"))
+    return system, user
+
+
+def _clean_say(value):
+    """Return the AI's chat line fit for a bubble, or None if there is none."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    for open_q, close_q in (('"', '"'), ("\u201c", "\u201d")):
+        if len(text) >= 2 and text.startswith(open_q) and text.endswith(close_q):
+            text = text[1:-1].strip()
+            break
+    if not text:
+        return None
+    if len(text) > AI_SAY_MAX_CHARS:
+        head = text[:AI_SAY_MAX_CHARS - 1]
+        if " " in head:
+            head = head[:head.rindex(" ")]
+        text = head.strip() + "\u2026"
+    return text
+
+
 def _pick_move_from_messages(
     system, user, candidates, valid_ucis, on_retry=None, log=None,
-    normalize=None, client=None, sleeper=None,
+    normalize=None, say_key=None, client=None, sleeper=None,
 ):
-    """Run the shared provider, validation, retry, and logging loop."""
+    """Run the shared provider, validation, retry, and logging loop.
+
+    With say_key set, also return the raw value of that JSON field. It is a
+    side output: it never raises and never causes a retry.
+    """
     client = client or _client
     sleeper = sleeper or time.sleep
     last_err = None
@@ -222,6 +287,8 @@ def _pick_move_from_messages(
                 "[llm] attempt %d/%d ok  uci=%s off_list=%s",
                 attempt + 1, LLM_MAX_RETRIES, uci, off_list,
             )
+            if say_key is not None:
+                return uci, tone_summary, parsed.get(say_key)
             return uci, tone_summary
         except (APIConnectionError, APITimeoutError, APIStatusError) as e:
             if log is not None:
@@ -308,31 +375,27 @@ def pick_move_with_llm(
     )
 
 
-# stub for the ai-chat-voice gates
-AI_SAY_MAX_CHARS = 0
-# stub for the ai-chat-voice gates
-_MOOD_MAP = ""
-
-
-def _clean_say(value):
-    # stub for the ai-chat-voice gates
-    return None
-
-
-def build_ai_move_prompt(
-    mood, fen, candidates, prior_tone_summary="", last_move=None,
-):
-    # stub for the ai-chat-voice gates
-    return "", ""
-
-
 def pick_ai_move_with_llm(
     mood, fen, candidates, prior_tone_summary="", last_move=None,
     valid_ucis=None, on_retry=None, log=None, normalize=None,
     _client_override=None, _sleeper=None,
 ):
-    # stub for the ai-chat-voice gates
-    raise NotImplementedError("pick_ai_move_with_llm")
+    """Ask Groq for the AI's move and a casual chat line, in one call.
+
+    Same validation and retries as pick_move_with_llm. Returns
+    (uci, tone_summary, say), where say is a cleaned line or None.
+    """
+    if valid_ucis is None:
+        valid_ucis = {uci for uci, _ in candidates}
+    system, user = build_ai_move_prompt(
+        mood, fen, candidates, prior_tone_summary, last_move,
+    )
+    uci, tone_summary, raw_say = _pick_move_from_messages(
+        system, user, candidates, valid_ucis, on_retry=on_retry, log=log,
+        normalize=normalize, say_key="say", client=_client_override,
+        sleeper=_sleeper,
+    )
+    return uci, tone_summary, _clean_say(raw_say)
 
 
 def explain_move_with_llm(text, fen, prior_tone, uci, san):
