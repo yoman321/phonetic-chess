@@ -98,3 +98,12 @@ To `BACKLOG.md`: a chat line on fallback moves; a column for the line in `moves`
 3. `sessions_ops.ai_turn`: the new call and `text = say or mood`. Commit.
 4. Docs (Design 5), `BACKLOG.md`, `handoff.md`. Commit.
 5. Verify (`docs/project.md`).
+
+## Review
+
+1. **Medium** — "Existing tests that move to the new spec" (line 78). `test_single_player_ai.py` G6 (`_failing_llm`) and `test_single_player_ai_db.py` G13 (`_parked`) are moved to patch only `pick_ai_move_with_llm`. In the gate commit `ai_turn` still calls the unpatched `pick_move_with_llm` on the real `llm._client`. With a real `GROQ_API_KEY` in `backend/.env` that is a paid call, and the run can hang or pass for the wrong reason. The new gates are protected (line 66); these two are not. Fix: in G6 and G13 also patch `pick_move_with_llm` with a spy that raises `AssertionError`, as already planned for G5 and G8.
+2. **Low** — Gates, line 78. `_recording_llm` in `test_single_player_ai.py` is shared by G4 (`say_move`, must keep patching `pick_move_with_llm`) and G5/G8 (`ai_turn`). The plan does not say how the helper changes. Fix: say that G4 keeps `_recording_llm` as is and G5/G8 get a new AI-side helper that returns a 3-tuple.
+3. **Low** — G7. "`_MOOD_MAP` is in both builders' system messages verbatim" passes with the stub `_MOOD_MAP = ""`, because the empty string is in every string. Other G7 lines still fail, but this line proves nothing. Fix: also assert `llm._MOOD_MAP.startswith("MAP:")` and that it is in `EXPECTED_PROMPT[0]` of `test_notation_tolerant_moves.py`.
+4. **Low** — Done when / Gates. The user's real ask is the voice: casual, no orders, no move names. No gate checks it. G7 only checks that the word "say" is in the prompt. A7 admits there is no filter, and the paid quality run is out of scope. Fix: add a G7 line that the system message contains the SAY clauses "No moves, squares or notation" and "No orders". Then list "voice quality unmeasured, needs a paid run" under still-open in the pull request.
+5. **Low** — Design 2, Storage / A3. The bubble shows the line while "Move: …" and the "?" card explain the mood word. A user will see the two differ. The plan logs this as an assumption, which is enough. Fix: copy A3 into the pull request's open list.
+6. **Low** — Header. The branch is cut from `single-player-ai`, not `main` (the `feature` skill, step 1). The plan does not say which base the pull request targets. Fix: state the base (the `single-player-ai` branch, or `chore/agent-kit` if it is still stacked) so the diff shows only this work.
