@@ -132,11 +132,12 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - Failed or rolled-back moves create no new `llm_calls` rows. `llm_calls.session_id` has no foreign key: call records outlive a deleted game.
 - Manual and old moves keep NULL explanation context. Analysis data is never used to backfill it.
 - The test suite only ever touches the throwaway database on 127.0.0.1:55432 (or `TEST_DATABASE_URL`). Never the compose `db` volume, never production.
-- `backend/schema.sql` only adds tables and indexes, and is safe to re-run on a database with data.
+- `backend/schema.sql` only adds tables, columns and indexes, and is safe to re-run on a database with data.
 - Compose publishes the frontend on `127.0.0.1:8080` only and gives the backend no host port. Caddy is the only public face.
 - The backend runs one gunicorn worker. Flask-SocketIO has no message queue, so a second worker would split rooms.
 - An AI chat line comes from the AI's one move call, is at most 140 characters, and never causes a retry or an extra call.
-- The AI hears only the human's own typed text from the move just before its ply, as the JSON string `HEARD`, at most 280 characters. Never an AI row, never an analysis table.
+- The AI hears the human's own typed text from the move just before its ply as the JSON string `HEARD`, at most 280 characters, never from an AI row. It also gets `CHAT`: at most 6 earlier lines of the same game, oldest first, each at most 140 characters, read only from `moves`: a human row's `player_text` and an AI row's `ai_line`. Never an AI row's `player_text` (the mood), never another game, never an analysis table. Both are data in the user message, never instructions.
+- `moves.ai_line` holds the AI's cleaned chat line, the same string its `move` event sent as `text`, or NULL when there was none. Never the mood, never backfilled.
 - In a single-player game the AI has one mood for the whole game, `ai_mood(sid)`, from the SHA-256 of the session id. It is never re-rolled per move and never derived from the `ai:` token or Python's `hash()`.
 - At most one AI move is played per AI ply: `ai_turn` re-checks the turn under the row lock. The AI's `ai:` token never leaves the server: never returned, logged or broadcast.
 - An idle game is refused, never deleted. `join_session` checks the idle deadline before it inserts the socket's connection row.

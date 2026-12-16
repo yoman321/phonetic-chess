@@ -124,8 +124,8 @@ database and nothing else. For a database that already has data:
 psql "$DATABASE_URL" -f backend/schema.sql
 ```
 
-`schema.sql` is safe to re-run and keeps existing data. Tables and indexes are
-only ever added. Constraints, functions, triggers and the `llm_call_metrics` view
+`schema.sql` is safe to re-run and keeps existing data. Tables, columns and
+indexes are only ever added. Constraints, functions, triggers and the `llm_call_metrics` view
 are recreated each run, since `CREATE TABLE IF NOT EXISTS` cannot update them —
 so the view is briefly absent mid-run and a query against it right then will
 fail.
