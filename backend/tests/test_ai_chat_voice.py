@@ -672,8 +672,10 @@ def test_g17a_the_line_is_stored_as_ai_line_on_the_ai_row(monkeypatch):
     assert columns["player_text"] == expected_mood("sess0001")
     assert [c for c, v in columns.items() if HI_BACK in str(v)] == ["ai_line"]
 
-    calls = _statements(cursor, "INSERT INTO llm_call")
-    assert len(calls) == 2
+    # llm_calls, as the plan says. llm_call_attempts keeps the raw reply
+    # verbatim (G1), so the line is rightly there.
+    calls = _statements(cursor, "INSERT INTO llm_calls (")
+    assert len(calls) == 1
     for sql, params in calls:
         assert "ai_line" not in sql
         assert all(HI_BACK not in str(v) for v in params)
