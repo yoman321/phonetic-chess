@@ -31,10 +31,22 @@ Live check of change 1, 2026-12-15, real Groq (free tier, per the user: "the ai 
 Weak spots it showed: the mood was re-rolled every move (A1), so the AI swung sad → bold → aggressive → cautious, which led to change 2; the last line ignored the goodbye; no memory of its own earlier lines.
 
 Change 2: plan amended, graded (3 low), decided (all applied), gates G13-G14 seen failing first (commit 4bc1963), built. Verify passed: backend 304 passed, 11 skips (all live-provider); frontend 20 passed; lint and build clean.
+Build review of change 2: no findings. Pushed.
+
+Live check of change 2, session `u70i9jxs` (mood `playful` by `ai_mood`), same 8 messages, 8 AI replies, all first try, all `playful`:
+- "hi" → "Hey! Let's mix it up a bit."
+- "how's your day going?" → "Pretty good! Just here to have some fun."
+- "do you play chess a lot?" → "I play when I'm bored. You?"
+- "what do you like to do…?" → "I like to cause chaos. Watch this."
+- "pretty tired" → "Glad you're back. Let's keep it chill for now."
+- "making mistakes already lol" → "Glad to see we're both improvising! Keep it coming."
+- "plans for the weekend?" → "Just chilling, maybe a board game night. You?"
+- "good game!" → "Gg! Don't let the dust settle too fast."
+Still weak: "hi" gets a greeting but not "how are you"; no memory of its own lines.
 
 ## Next step
 
-Build review of change 2, push, update pull request #3, then a live conversation check of change 2 (free tier) and restart the app for the user.
+The user tries it in the browser, then reviews #3. The test database, backend (real key) and `npm run dev` were left running for that.
 
 ## Needs the user
 
