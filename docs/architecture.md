@@ -276,7 +276,13 @@ played per ply. It picks a random mood from `AI_MOODS`, the six words the move
 prompt knows, and calls `pick_ai_move_with_llm` with it as the message. That
 is the same validation and retry loop as a human's phrase, with its own prompt
 (`build_ai_move_prompt`): the answer adds a `say` field, one casual line to the
-opponent in that mood. `_clean_say` collapses whitespace, strips wrapping quotes
+opponent in that mood. The prompt's `HEARD` field carries the human's own typed
+words from the move just before the AI's ply (`moves.player_text`, read by
+`select_last_move`, cut to `AI_HEARD_MAX_CHARS`, 280), so the line answers them
+like a conversation ("hi" gets a greeting back). It is null after a drag move,
+for the AI's opening move, or if that row is not the human's. It is a JSON
+string, data, and does not pick the move: the mood does. The AI does not
+remember its own earlier lines. `_clean_say` collapses whitespace, strips wrapping quotes
 and caps it at `AI_SAY_MAX_CHARS` (140). The line is the move's `text`; with no
 usable line, the mood is. A missing line never retries. The line is not stored
 in `moves` or `llm_calls` (only in the attempt's `raw_content`), and

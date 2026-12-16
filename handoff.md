@@ -1,37 +1,31 @@
 # Handoff
 
-_Last updated: 2026-12-15 (ai-chat-voice)._
+_Last updated: 2026-12-15 (ai-chat-voice, change 1)._
 
 ## Current work
 
-Feature `ai-chat-voice`: in a single-player game the AI now says a short, casual line in chat instead of its bare mood word. Plan: `plans/ai-chat-voice.md` (frozen).
+Feature `ai-chat-voice`, pull request #3 (https://github.com/yoman321/phonetic-chess/pull/3, base `single-player-ai`). Plan: `plans/ai-chat-voice.md` (frozen, change 1).
 
-User's words (2026-12-15): "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have".
+User's words (2026-12-15): "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have". Then, after a first try: "I meant as the ai need to be able to have a normal conversation, for for example if I go hi, the answer be sometehing like hi back, how are you doing".
 
-How it works: `ai_turn` calls the new `llm.pick_ai_move_with_llm`. Its prompt (`build_ai_move_prompt`) asks for one more JSON field, `say`, in the same Groq call that picks the move. No extra paid call. `_clean_say` trims it and caps it at 140 characters. The `move` event's `text` is the line, or the mood if the line is missing. A human's `say_move` keeps `pick_move_with_llm` and its prompt, byte for byte.
+How it works: `ai_turn` calls `llm.pick_ai_move_with_llm`. Its prompt (`build_ai_move_prompt`) asks for one more JSON field, `say`, in the same Groq call that picks the move. No extra paid call. Change 1: the prompt's `HEARD` field carries the human's own typed words from the move just before the AI's ply (`moves.player_text`, via `select_last_move`, cut to 280 characters). The SAY clause tells the model to answer them like a person. `_clean_say` caps the line at 140 characters. The `move` event's `text` is the line, or the mood if the line is missing. A human's `say_move` keeps `pick_move_with_llm` and its prompt, byte for byte.
 
-Branch `ai-chat-voice` is cut from `single-player-ai`, whose pull request is still open against `chore/agent-kit`. This pull request targets `single-player-ai`, so its diff shows only this work.
+Branch `ai-chat-voice` is cut from `single-player-ai`, whose pull request is still open against `chore/agent-kit`.
 
 ## Where it stands
 
-Done: plan, grade (1 medium, 5 low), decisions (all applied), gates (15 new tests + 8 moved, all seen failing first, commit e7ab10d), build (`llm.py`, `sessions_ops.py`), docs (`docs/architecture.md`, new invariant in `docs/project.md`, `BACKLOG.md`).
+First build: plan, grade (1 medium, 5 low), decisions (all applied), gates G1-G7 (commit e7ab10d), build, build review (no findings), live check (5 AI lines, all casual, none answered the human's words, which led to change 1).
 
-Verify passed: backend 295 passed, 11 skips (all live-provider); frontend 20 passed; lint and build clean. Typecheck and backend lint do not exist (`docs/project.md`).
+Change 1: plan amended, graded (2 low), decided (both applied), gates G8-G12 seen failing first (commit ef5732f), built. Verify passed: backend 302 passed, 11 skips (all live-provider; G12 ran on Postgres); frontend 20 passed; lint and build clean. Typecheck and backend lint do not exist (`docs/project.md`).
 
-Live check, 2026-12-15, real Groq key, test database, through the HTTP API (user approved: "Yes, try it live"). Human white, 3 moves and 2 typed phrases; the AI mated in 5 (Qxf2#). All 5 AI moves went through Groq on the first try, 0 fallbacks, 0 `ai:` in the log, 39-66 completion tokens each. The 5 lines:
-- confident: "Right back at you with the same energy."
-- bold: "You want to play it wild? Then I will too."
-- aggressive: "Let's not play this safe, I want a fight."
-- playful: "Who said we have to play it safe, right?"
-- bold: "Sorry, no time for games. Here comes the check."
-
-The human's two `say` calls had no `say` field, as designed. Lines were read from `llm_call_attempts.raw_content` through `_clean_say`, not from the browser bubble.
+Not checked yet for change 1: whether real Groq answers "hi" with a greeting. Fakes cover the code path, not the voice.
 
 ## Next step
 
-The user reviews the pull request (base `single-player-ai`). Build review had no findings.
+Build review of change 1, push, update pull request #3's body. Then restart the app (test database, backend with the real key, `npm run dev`) so the user can try "hi" live.
 
 ## Needs the user
 
-- Pull requests for `chore/agent-kit` (#1) and `single-player-ai` are still open. Merge order: #1, then `single-player-ai`, then this one.
+- Pull requests for `chore/agent-kit` (#1) and `single-player-ai` are still open. Merge order: #1, then `single-player-ai`, then #3.
+- Multi-turn memory (the AI remembering its own earlier lines) needs a schema change: a user decision.
 - Known gap (A3 in the plan): the bubble shows the line, but "?" explains the mood word.
