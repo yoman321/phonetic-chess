@@ -107,3 +107,25 @@ def test_expressions_only_map_repo_variables_into_env(text):
 def test_test_job_runs_the_verify_commands(text, needle):
     _header, jobs = _split(text)
     assert needle in "\n".join(jobs["test"])
+
+
+# --- plans/ci-free-port.md, G2: CI lets Docker pick the test database port ---
+
+CI_TESTDB_LINE = 'run: TESTDB_PORT=auto backend/scripts/testdb.sh up >> "$GITHUB_ENV"'
+
+
+def test_ci_starts_the_test_database_on_a_docker_picked_port(text):
+    _header, jobs = _split(text)
+    test_job = _stripped(jobs["test"])
+    assert CI_TESTDB_LINE in test_job
+    assert text.count("testdb.sh up") == 1
+    pytest_line = next(i for i, ln in enumerate(test_job)
+                       if "pytest -q -rs --junitxml" in ln)
+    assert test_job.index(CI_TESTDB_LINE) < pytest_line
+
+
+# R5, a regression check (plans/ci-free-port.md, amendment 7): it already
+# passes, and must keep passing once CI picks its port.
+@pytest.mark.parametrize("needle", ["55432", "TEST_DATABASE_URL"])
+def test_ci_never_names_the_port_or_the_url(text, needle):
+    assert text.count(needle) == 0
