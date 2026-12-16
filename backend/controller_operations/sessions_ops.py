@@ -487,11 +487,18 @@ def ai_turn(db, socketio, sid):
                 ),
                 side,
             )
+            # The AI's latest notes, from its own rows (AI black: even plies)
+            # before its ply. They cover what the chat window no longer shows.
+            summary_row = moves_q.select_latest_chat_summary(
+                cur, sid, prior_row["ply"] + 1, 0 if side == "black" else 1,
+            )
+            prior_chat_summary = summary_row["chat_summary"] if summary_row else None
         else:
             last_move = None
             prior_tone = ""
             heard = None
             chat = []
+            prior_chat_summary = None
 
         mood = ai_mood(sid)
         socketio.emit(
@@ -512,11 +519,11 @@ def ai_turn(db, socketio, sid):
                 sid, board.ply() + 1, row["fen"], mood, candidates, prior_tone
             )
             try:
-                # stub for the ai-chat-voice gates: the fourth value is dropped.
-                chosen_uci, tone_summary, say, _notes = pick_ai_move_with_llm(
+                chosen_uci, tone_summary, say, chat_summary = pick_ai_move_with_llm(
                     mood, row["fen"], candidates, prior_tone, last_move,
                     heard=heard,
                     chat=chat,
+                    prior_chat_summary=prior_chat_summary,
                     valid_ucis=all_legal_ucis,
                     on_retry=_on_llm_retry,
                     log=call_log,
@@ -528,8 +535,8 @@ def ai_turn(db, socketio, sid):
                 # board is worse than a quiet engine move. It keeps NULL
                 # explanation context and writes no call log.
                 logger.exception("ai_turn: llm_failed_fallback sid=%s", sid)
-                chosen_uci, tone_summary, mood, call_log, say = (
-                    candidates[0][0], None, None, None, None
+                chosen_uci, tone_summary, mood, call_log, say, chat_summary = (
+                    candidates[0][0], None, None, None, None, None
                 )
             if chosen_uci not in all_legal_ucis:
                 raise ValueError(f"ai_turn: not a legal move {chosen_uci!r}")
@@ -550,6 +557,7 @@ def ai_turn(db, socketio, sid):
                     cur, sid, ply, chosen_uci, san, tone_summary or None,
                     player_text=mood, pre_move_fen=row["fen"],
                     prior_tone=prior_tone, ai_line=say,
+                    chat_summary=chat_summary,
                 )
         finally:
             socketio.emit(
