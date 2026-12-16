@@ -15,3 +15,9 @@ Checked: no test file changed after gate commit ef5732f; heard comes from select
 No findings.
 
 Checked: no test file changed after gate commit 4bc1963; `ai_mood(sid)` is sha256 of the session id, used once in `ai_turn`, fallback still sets `mood = None`; `random` still imported for `create_session`; no new call, model, token or log line; the `ai:` token plays no part; no schema change; architecture.md, project.md invariant, README.md:66 updated; BACKLOG.md:41 left as history and the player-chosen-mood item is at BACKLOG.md:158.
+
+## Change 3
+
+No findings.
+
+Checked: no test file changed after gate commit 597ee2c; the only moved existing pin is G10's `PINNED` entry, as the plan says; the SAY line and OUT placeholder in `llm.py` match the plan's text byte for byte; ROLE, `_MOOD_MAP`, user JSON, model, `LLM_MAX_TOKENS`, retries and the human prompt untouched; no new call, log line or secret; `docs/architecture.md` updated; no stale "one casual line" in docs.
