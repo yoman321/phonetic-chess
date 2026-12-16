@@ -18,11 +18,21 @@ First build: plan, grade (1 medium, 5 low), decisions (all applied), gates G1-G7
 
 Change 1: plan amended, graded (2 low), decided (both applied), gates G8-G12 seen failing first (commit ef5732f), built. Verify passed: backend 302 passed, 11 skips (all live-provider; G12 ran on Postgres); frontend 20 passed; lint and build clean. Typecheck and backend lint do not exist (`docs/project.md`).
 
-Not checked yet for change 1: whether real Groq answers "hi" with a greeting. Fakes cover the code path, not the voice.
+Live check of change 1, 2026-12-15, real Groq (free tier, per the user: "the ai call are free since i'm on the free tier, try the ai with a real conversation"), test database, session `cwvapihr`. 8 typed messages as white, 8 AI replies, all first try, 0 fallbacks, 48-61 output tokens each. The AI answered every message on topic:
+- "hi" → "Hey! Right back at you." (greets back, but no "how are you")
+- "how's your day going?" → (sad) "Just a bit down today, honestly. But I'm okay."
+- "do you play chess a lot?" → (bold) "I'm into it. Here, let's make it interesting."
+- "what do you like to do when you're not playing?" → (confident) "I usually just paint. Keeps me calm between games."
+- "just got back from work, pretty tired" → (cautious) "Hey, you look exhausted. Let's just chill for a bit."
+- "I think I'm making mistakes already lol" → (aggressive) "Forget the mistakes, let's just break things."
+- "any plans for the weekend?" → (aggressive) "Gonna hit the gym hard. You're up for that?"
+- "nice talking to you, good game!" → (cautious) "Glad you enjoyed it. I'm just going to keep my head down here."
+
+Weak spots: the mood is re-rolled every move (A1), so the AI swings sad → bold → aggressive → cautious, and the last line ignores the goodbye. It has no memory of its own earlier lines.
 
 ## Next step
 
-Build review of change 1 had no findings; pushed and pull request #3 updated. The user tries "hi" live on the test database (backend with the real key, `npm run dev`), then reviews #3.
+Build review of change 1 had no findings; pushed and pull request #3 updated. The user decides whether the AI keeps one mood per game (or lets it drift) instead of a new random mood each move, then reviews #3. The test database, backend and `npm run dev` may still be running from the live check.
 
 ## Needs the user
 
