@@ -1,0 +1,78 @@
+# Test every pull request and push to main; deploy main to the EC2 box.
+# plans/ci-cd.md has the why. README, Production Deployment, has the AWS setup.
+#
+# Keep this layout (two-space indent, flow lists, expressions only in env:):
+# backend/tests/test_ci_workflow.py reads this file as text, with no YAML
+# library, and fails loudly on a reformat.
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+      - name: Install backend
+        working-directory: backend
+        run: python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+      - name: Install frontend
+        working-directory: frontend
+        run: npm ci
+      - name: Start the throwaway test database
+        run: backend/scripts/testdb.sh up
+      - name: Backend tests
+        working-directory: backend
+        run: .venv/bin/pytest -q -rs --junitxml="$RUNNER_TEMP/pytest.xml"
+      - name: Fail if the database tests were skipped
+        run: backend/.venv/bin/python backend/scripts/check_skips.py "$RUNNER_TEMP/pytest.xml"
+      - name: Frontend tests
+        working-directory: frontend
+        run: npm test
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+
+  deploy:
+    needs: test
+    # Off until the repository variable DEPLOY_ENABLED is 'true': before the
+    # AWS setup is done this job shows as skipped and the run stays green.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rebuild Docker on the box through SSM
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+        run: sh scripts/ci-deploy.sh
