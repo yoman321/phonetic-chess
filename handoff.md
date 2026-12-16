@@ -15,9 +15,13 @@ What it does: every LLM call (AI move, human tone move, explanation) moves from 
 
 Graded by a fresh `plan-grader`: 1 high, 5 medium, 3 low. All 9 applied (6 another way: nothing installed before the user approves). Plus M1 from the main session (the plan said the sandbox allows `api.anthropic.com`; `.claude/settings.json` denies it).
 
+## User answers
+
+On 2026-12-16 the user answered "Yes, approve all" to Q1-Q3 below (dependency, money including the smoke check, invariant rename). Then they said "no just the planning is needed": do not build in that session. The approvals stand for when the build starts; confirm with the user before starting it.
+
 ## Next step
 
-Ask the user the plan's three open questions. Building cannot start until they answer:
+When the user asks to build: follow the plan's "Order of work". The three questions, now approved:
 
 - **Q1, dependency:** add `anthropic` at an exact pin; remove `openai`.
 - **Q2, money:** the Claude API becomes a paid service (Groq is free tier today). Estimate about $0.0002 per AI move, about $0.012 per 40-move game, up to 3x with retries. Includes the default model and a small paid smoke check before the PR.
