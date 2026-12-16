@@ -1,6 +1,6 @@
 # The AI talks like a person
 
-_Status: frozen 2026-12-15 (change 1)._ The body below was frozen 2026-12-15 and built; it stands except where `## Change 2026-12-15: reply to the player's words` supersedes it (A4, and one Out of scope item). Asked by the user, 2026-12-15, right after `plans/single-player-ai.md` shipped: "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have". Branch `ai-chat-voice`, cut from `single-player-ai`. The pull request targets `single-player-ai` (whose own pull request is still open against `chore/agent-kit`), so its diff shows only this work.
+_Status: draft 2026-12-15 (change 2)._ The body below was frozen 2026-12-15 and built; it stands except where `## Change 2026-12-15: reply to the player's words` supersedes it (A4, and one Out of scope item). Asked by the user, 2026-12-15, right after `plans/single-player-ai.md` shipped: "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have". Branch `ai-chat-voice`, cut from `single-player-ai`. The pull request targets `single-player-ai` (whose own pull request is still open against `chore/agent-kit`), so its diff shows only this work.
 
 ## Goal
 
@@ -176,6 +176,89 @@ To `BACKLOG.md`: the AI remembering its own earlier lines, or more than the last
 4. Docs (Design), `BACKLOG.md`, `handoff.md`. Commit.
 5. Verify (`docs/project.md`), with G12 run, not skipped.
 6. Push `ai-chat-voice`; update pull request #3's body: this change, its findings and decisions, C1-C5, and still open: multi-turn memory needs a user decision (schema change); voice quality, now including "hi" → reply, is unmeasured without a paid run.
+
+## Change 2026-12-15 (2): one mood per game
+
+The live check of Change 1 (`handoff.md`) showed the AI's mood re-rolled on every AI move: `mood = random.choice(AI_MOODS)` in `ai_turn` (`sessions_ops.py:462`), assumption A1 of `plans/single-player-ai.md`. In chat it swung sad → bold → aggressive → cautious. The main session asked "Should the AI keep one mood for the whole game?" The user answered: "Yes, one mood". Scope below was set by the main session. This supersedes A1 of `plans/single-player-ai.md`. That plan is frozen and is not edited; this section and the docs say so.
+
+### Goal
+
+The AI keeps one mood for the whole game. Every AI move picked by Groq in a game uses the same mood word. The running `tone_summary` still changes move to move; only the mood word is fixed. Still one Groq call per AI move.
+
+**Done when** every AI LLM move in one game sends the same `MSG`, stores the same `player_text` in `moves` and `llm_calls`, and shows it as `text` when the line is missing. That word is `AI_MOODS[sha256(sid) % 6]`. `random.choice` is never called by `ai_turn`. G13-G14 pass, G1-G12 pass (G1 and G8 as tightened below), the single-player-ai gates pass (its G5 as tightened below), and Verify passes.
+
+### Design
+
+- **`backend/controller_operations/sessions_ops.py`, new `ai_mood(sid)`**, next to `AI_MOODS`:
+  ```python
+  def ai_mood(sid):
+      # One mood per game. sha256, not hash(): hash() is salted per process.
+      digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()
+      return AI_MOODS[int(digest, 16) % len(AI_MOODS)]
+  ```
+  Add `import hashlib`. `import random` stays: `create_session` still uses it for the colour.
+- **`ai_turn`**: `mood = random.choice(AI_MOODS)` becomes `mood = ai_mood(sid)`, using the function's `sid` argument. Nothing else changes. The mood still goes to `pick_ai_move_with_llm` as `MSG`, to `CallLog`, to `moves.player_text`, and to `text = say or mood`. The fallback still sets `mood = None`, so a fallback move keeps no `text` and NULL context, as today.
+- **Why the session id.** No storage and no schema change. It is the same after a server restart (sha256 has no per-process salt) and after a fallback move (whose row has NULL `player_text`, so nothing is read back). Session ids come from `secrets.choice` over 36 characters (`helpers.new_session_id`), so the mood is still effectively random per game, and evenly spread (modulo bias about 2^-253). Other sources were weighed and dropped:
+  - A new column: a schema change, out of scope.
+  - The `ai:` token: a secret. A value derived from it would reach Groq and the socket broadcast.
+  - Reading the AI's last `moves.player_text`: NULL after a fallback move, and it would need a first pick anyway.
+  - `hash(sid)`: salted per process, so it changes on restart.
+  - `random.Random(sid).choice`: deterministic, but rests on CPython's seeding internals. sha256 is explicit.
+  - The session id is public (it is in the game URL), so anyone can work out the mood. The mood is no secret: it is shown in chat and in the "?" card.
+- **Unchanged:** the prompts (`build_ai_move_prompt`, `build_move_prompt`), `HEARD` (Change 1), `say_move`, the payload's 10 keys, the retry loop, the schema. No extra Groq call.
+- **Docs.** `docs/architecture.md`, AI move section: "It picks a random mood from `AI_MOODS`" becomes "It uses the game's one mood, `ai_mood(sid)`: a word from `AI_MOODS` chosen by the SHA-256 of the session id, the same on every AI move, after a restart and after a fallback move. It is never stored on the game. (This replaces A1 of `plans/single-player-ai.md`, a new mood each move.)" `docs/project.md`, Invariants, add one line (adding is allowed): "In a single-player game the AI has one mood for the whole game, `ai_mood(sid)`, from the SHA-256 of the session id. It is never re-rolled per move and never derived from the `ai:` token or Python's `hash()`." The pull request states the new invariant. `BACKLOG.md`, "Found while working": "Let the player choose the AI's mood or personality."
+
+### Invariants kept
+
+- **Every move is legal.** The mood plays no part in validation. The fallback is unchanged.
+- **A missing value stays null.** Fallback moves keep NULL tone and context. The mood is not written anywhere new.
+- **One call, retry cap 3, `LLM_MAX_TOKENS` 400.** Same prompt size, same loop.
+- **The game never reads analysis tables.** The mood comes from the session id, not from `llm_calls` or any table.
+- **Explanation context.** AI LLM moves keep `player_text` = mood, `pre_move_fen`, `prior_tone`. No backfill.
+- **Secrets.** The mood is derived from the public session id, never from the `ai:` token.
+- **One AI move per ply.** The lock and turn re-check are untouched.
+- **No schema change.**
+
+### Gates
+
+Fast tier, in `backend/tests/test_ai_chat_voice.py`, faking `llm._client` as G1-G12 do. No SQL changes, so no integration gate: the mood depends only on the `sid` argument. A helper `expected_mood(sid)` goes in `backend/tests/test_single_player_ai.py`, next to `SIX_MOODS`: `SIX_MOODS[int(hashlib.sha256(sid.encode("utf-8")).hexdigest(), 16) % 6]`. It uses the test's own `SIX_MOODS`, never `sessions_ops.ai_mood`, so the code cannot grade itself.
+
+- **G13 — the mood is a pure function of the session id.** For the 600 ids `f"g{i:04d}"` (i in 0..599) and 50 `helpers.new_session_id()` values: `sessions_ops.ai_mood(sid) == expected_mood(sid)`, and a second call returns the same word. Precondition in the test: the 600 fixed ids' expected moods cover all 6, so a constant answer fails. A per-process `hash()` or a `random` pick matches 650 ids with chance at most (1/6)^650.
+- **G14 — every AI LLM move in a game uses that one mood.** `MOOD_SIDS`: walk `f"g{i:04d}"` upward and take the first 2 ids for each of the 6 expected moods (12 ids, all six moods, by construction). `random.choice` is replaced, through `monkeypatch.setattr(sessions_ops.random, "choice", recorder)`, by a recorder that appends its argument and returns `seq[0]`. For each sid, four `ai_turn(..., sid)` runs, each with a fresh `FakeSocketIO` and `FakeCursor` whose session row has `id = sid`:
+  - (a) AI opens as white: `_ai_game(fen=START_FEN, white_token=AI_TOKEN, black_token="btok", id=sid)`, `last_move_row=None`, reply `e2e4` with no `say`.
+  - (b) AI black at `AFTER_E4`, `last_move_row=HI_ROW`, reply `e7e5` with say `HI_BACK`.
+  - (c) the fallback: AI black at `AFTER_E4`, `last_move_row=E4_ROW`, three replies `e2e5`. Asserts: `client.calls` is 3 for that run; no `text` key; `INSERT INTO moves` params 4-7 all `None`; 0 `llm_call` inserts (unchanged behaviour).
+  - (d) AI black at `AFTER_E4`, `last_move_row=E4_ROW`, reply `e7e5` with say `""`.
+
+  For (a), (b), (d): `client.calls` is 1 for that run; the request's `MSG == expected_mood(sid)`; `INSERT INTO moves` param 5 (`player_text`) `== expected_mood(sid)`; the one `llm_calls` insert's `player_text == expected_mood(sid)`. (a) and (d): `text == expected_mood(sid)`. (b): `text == HI_BACK` and `HEARD == "hi"` (Change 1 unchanged). Per sid, the set of all `MSG` values over its LLM requests (a, b, d, and the three in c) has exactly 1 element. Over the 12 sids, the set of moods used has exactly 6 elements. At the end the recorder list is empty (`== []`). Before the change it holds 48 calls (one per run), and every `MSG` is `seq[0]`, `"aggressive"`, so the 6-mood check and every sid whose mood is not `aggressive` fail too. Nothing here can pass by chance.
+
+**Stub for the gate commit,** commented "stub for the ai-chat-voice gates": `sessions_ops.ai_mood(sid)` returns `None`. `ai_turn` is untouched, so G14 fails on the recorder and on the moods.
+
+**Existing tests that move to the new spec in the same commit.** None fails after the change: each still reads a mood from the six. These are tightened, never relaxed, because their names or checks say "random":
+
+- `test_single_player_ai.py`: `test_g5_ai_turn_plays_one_llm_move_with_a_random_mood` is renamed `test_g5_ai_turn_plays_one_llm_move_with_the_games_mood`; `mood in SIX_MOODS` becomes `mood == expected_mood("sess0001")`. The module docstring's "picks a random mood as its message" becomes "plays in one mood per game, from the session id".
+- `test_ai_chat_voice.py` G1 and G8: `mood in SIX_MOODS` becomes `mood == expected_mood("sess0001")`.
+
+Before the change these three pass by chance 1 time in 6. They are not gates; G13 and G14 are.
+
+### Assumptions
+
+- D1. The mood comes from `sha256(sid)`, modulo 6. Same sid, same mood, forever. A game in progress when this ships may switch mood once, at its next AI move.
+- D2. The mood is not stored. A later change to `AI_MOODS` (order or words) would change the mood of games in progress. Today's tuple is pinned by G5 (`tuple(sessions_ops.AI_MOODS) == SIX_MOODS`).
+- D3. The mood is guessable from the public session id. It is shown in chat anyway, so this leaks nothing.
+- D4. The opening AI move (AI white) uses the same game mood as later moves.
+
+### Out of scope
+
+To `BACKLOG.md`: the player choosing the AI's mood or personality. Not done: a mood that drifts slowly over the game (the user chose one mood); a mood column; multi-turn memory (still a user decision, Change 1).
+
+### Order of work
+
+1. Stub `ai_mood`, G13-G14, the tightened tests. Run them; show G13 and G14 failing for missing behaviour (G13: `None` is not a mood; G14: the recorder is not empty and the moods differ). Commit alone.
+2. `sessions_ops.py`: `import hashlib`, `ai_mood`, `mood = ai_mood(sid)` in `ai_turn`. Commit.
+3. Docs (Design), `BACKLOG.md`, `handoff.md`. Commit.
+4. Verify (`docs/project.md`).
+5. Push `ai-chat-voice`; update pull request #3's body: this change, its findings and decisions, D1-D4, the new invariant, and that it supersedes A1 of `plans/single-player-ai.md`.
 
 ## Review
 
