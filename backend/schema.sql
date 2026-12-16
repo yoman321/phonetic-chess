@@ -32,6 +32,8 @@ ALTER TABLE moves ADD COLUMN IF NOT EXISTS rationale TEXT;
 -- The AI's chat line, read back as its memory of the chat. NULL when it had
 -- none; never the mood (that stays in player_text).
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS ai_line TEXT;
+-- The AI's notes on the chat, read back next turn. NULL when it gave none.
+ALTER TABLE moves ADD COLUMN IF NOT EXISTS chat_summary TEXT;
 
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_disconnected_at TIMESTAMPTZ;
 

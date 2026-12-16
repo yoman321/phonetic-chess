@@ -3,25 +3,22 @@
 
 def insert_move(
     cur, sid, ply, uci, san, tone_summary=None, player_text=None,
-    pre_move_fen=None, prior_tone=None, ai_line=None,
+    pre_move_fen=None, prior_tone=None, ai_line=None, chat_summary=None,
 ):
-    # ai_line is named only when there is one, so human and fallback moves
-    # still work on a database that has not been given the column yet.
-    if ai_line is None:
-        cur.execute(
-            "INSERT INTO moves (session_id, ply, uci, san, tone_summary, "
-            "player_text, pre_move_fen, prior_tone) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (sid, ply, uci, san, tone_summary, player_text, pre_move_fen,
-             prior_tone),
-        )
-        return
+    # ai_line and chat_summary are named only when set, so human and fallback
+    # moves still work on a database that has not been given the columns yet.
+    columns = ["session_id", "ply", "uci", "san", "tone_summary",
+               "player_text", "pre_move_fen", "prior_tone"]
+    params = [sid, ply, uci, san, tone_summary, player_text, pre_move_fen,
+              prior_tone]
+    for name, value in (("ai_line", ai_line), ("chat_summary", chat_summary)):
+        if value is not None:
+            columns.append(name)
+            params.append(value)
     cur.execute(
-        "INSERT INTO moves (session_id, ply, uci, san, tone_summary, "
-        "player_text, pre_move_fen, prior_tone, ai_line) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-        (sid, ply, uci, san, tone_summary, player_text, pre_move_fen,
-         prior_tone, ai_line),
+        f"INSERT INTO moves ({', '.join(columns)}) "
+        f"VALUES ({', '.join(['%s'] * len(params))})",
+        tuple(params),
     )
 
 
@@ -49,6 +46,20 @@ def select_chat_before(cur, sid, before_ply, human_parity, limit):
         (sid, before_ply, human_parity, limit),
     )
     return cur.fetchall()
+
+
+def select_latest_chat_summary(cur, sid, before_ply, ai_parity):
+    """The AI's latest non-NULL chat notes before `before_ply`, or None.
+
+    Only rows of ply parity `ai_parity`: the AI's own rows.
+    """
+    cur.execute(
+        "SELECT chat_summary FROM moves "
+        "WHERE session_id = %s AND ply < %s AND mod(ply, 2) = %s "
+        "AND chat_summary IS NOT NULL ORDER BY ply DESC LIMIT 1",
+        (sid, before_ply, ai_parity),
+    )
+    return cur.fetchone()
 
 
 def get_for_explain(cur, session_id, ply):
