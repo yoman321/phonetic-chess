@@ -1,44 +1,35 @@
 # Handoff
 
-_Last updated: 2026-12-15 (ai-chat-voice, change 4)._
+_Last updated: 2026-12-16 (ai-chat-voice, change 5)._
 
 ## Current work
 
-Feature `ai-chat-voice`, change 4: pull request #5 (https://github.com/yoman321/phonetic-chess/pull/5, `ai-chat-voice` → `main`). Plan: `plans/ai-chat-voice.md` (frozen, change 4).
+Feature `ai-chat-voice`, changes 4 and 5, in pull request #5 (https://github.com/yoman321/phonetic-chess/pull/5, `ai-chat-voice` → `main`). Plan: `plans/ai-chat-voice.md` (frozen, change 5).
 
-The stacked pull requests merged into each other, not into `main`: #1 into `main`, #2 into `chore/agent-kit`, #3 (changes 1-3) into `single-player-ai`. So `main` had none of the AI work. On the user's yes ("Yes, open both"), two pull requests into `main`: #4 (https://github.com/yoman321/phonetic-chess/pull/4, `single-player-ai` → `main`, the already-reviewed #2 and #3; verify passed on a clean worktree: 306 passed, 11 live-provider skips, frontend 20, lint and build exit 0) and #5 (change 4). Merge #4 first; #5's diff is then change 4 only. #3's description was edited by mistake with change 4, then restored to its original.
+Pull request #4 (https://github.com/yoman321/phonetic-chess/pull/4, `single-player-ai` → `main`) holds the already-reviewed #2 and #3 (verify passed on a clean worktree: 306 passed, 11 live-provider skips, frontend 20, lint and build exit 0). The stacked pull requests had merged into each other, not into `main` (#2 into `chore/agent-kit`, #3 into `single-player-ai`). Merge #4 first; #5's diff is then changes 4 and 5 only. #3's description was edited by mistake, then restored.
 
-Change 4, asked 2026-12-15: "there are issues with how the ai is answering, check the handoff about it". Of the handoff's weak spots the user picked "Forgets the chat" and "Bubble vs '?' card", then said of the card: "no this ok, the bubble only explains the mood, make the change for the other issue only". So change 4 is chat memory only. The "?" card still explains the mood (A3, by the user's choice).
+Change 4 (built, reviewed, pushed): the AI's line is stored in `moves.ai_line`, and each AI call gets `CHAT`, recent chat lines of the same game. Both invariant changes approved by the user ("Yes, approve both"). Deviations: G17a narrowed to `llm_calls` after the gates commit, to match the plan (commit 7f91c32; build review finding, disclosed in #5). Live check (session `live-mem-b025b3`, 8 calls, 0 retries): memory worked for recent lines; "what was I doing before this game?" got "hiking" instead of work, because that line was outside the 6-line window; reply 1 said "Taking the center."
 
-Both invariant changes are approved by the user ("Yes, approve both", recorded in the plan's `### Approval`):
-- `HEARD` rule: the AI now also gets `CHAT`, up to 6 earlier lines of the same game, oldest first, each at most 140 characters, from human `player_text` and AI `ai_line` only.
-- Schema rule: `schema.sql` "only adds tables, columns and indexes".
+Change 5, asked 2026-12-15: "ok so instead of giving the whole chat back to the AI, at each step, ask the Ai when giving back the the theme to compress what it understood of what we were talking about, and then it allows use to give like a rolling window of like the last 5 messages". The new rule was shown to the user, who answered "Yes, approve it" (plan, change 5, `### Approval`).
 
-How it works: new nullable column `moves.ai_line` holds the AI's cleaned line (NULL with no line or on fallback). `insert_move` names `ai_line` only when there is a line, so human and two-player moves still work on a database without the column. `select_chat_before` reads up to 6 rows before `HEARD`'s row that carry a line (human typed text by ply parity, or AI `ai_line`); mood-only AI rows and drag moves take no slot. `_ai_chat` turns them into `("you"|"them", text)` pairs. `build_ai_move_prompt` adds `CHAT` (8 keys) and one system line after SAY. Still one Groq call per AI ply; about 150-330 extra input tokens.
+How change 5 works: the AI's one move call also returns `chat_summary`, its notes on the chat (under 50 words asked, capped at 400 characters by `_clean_say(..., AI_CHAT_SUMMARY_MAX_CHARS)`). They are stored in the new nullable `moves.chat_summary`. The next AI call gets the latest non-NULL notes of this game's AI rows as `CHAT_SUMMARY` (`select_latest_chat_summary`), plus `CHAT`, now 5 lines (was 6). Missing notes store NULL with no retry; the earlier notes stay in force. `_pick_move_from_messages` takes `extra_keys` instead of `say_key`; the human path still returns 2 values and its prompt is unchanged. `insert_move` names `ai_line` and `chat_summary` only when set. Still one Groq call per AI ply.
 
 ## Where it stands
 
-Change 4: planned, graded (3 medium, 4 low), decided (all applied, 1-2 with the user's approval), frozen. Gates G17-G21 seen failing first (commit ecd23ff): no `ai_line` column, `TypeError` on `ai_line=`, no `CHAT` key, constants 0. G17(b)-(d) passed before by design (they guard that human moves need no new column). Built in four commits.
+Change 5: planned, graded (1 medium, 4 low), decided (all applied; 1 by the user's approval), frozen. Gates G22-G26 seen failing first (commit a7d4575): no `chat_summary` column, no `CHAT_SUMMARY` key, cap 0, `TypeError` on `chat_summary=` and on `_clean_say(..., cap)`. Guards G22(b), G22(d), G24(b) unusable notes, G24(c), G24(e) passed before by design. Built in three commits.
 
-Deviations, logged here and in the pull request:
-- G17a's test matched `INSERT INTO llm_call` (both tables); the plan says `llm_calls` only. `llm_call_attempts.raw_content` keeps the reply verbatim (G1), so the line is rightly there. Fixed the test to the plan (commit 7f91c32). Not a relaxed gate.
-- Order of work step 1 said rebuild the test database before the gates; it already had the old schema, so it was rebuilt once, after the schema step. Step 2 said G17 and G18 pass after the schema step; G17a and G18 "line" need `ai_turn` (step 4) and passed after it.
+Verify passed: backend 362 passed, 11 skips (all live-provider; G26 ran on Postgres); frontend 20 passed; lint exit 0; build exit 0. Typecheck and backend lint do not exist (`docs/project.md`).
 
-Verify passed: backend 328 passed, 11 skips (all live-provider; G18 and G21 ran on Postgres); frontend 20 passed; lint exit 0; build clean. Typecheck and backend lint do not exist (`docs/project.md`).
-
-Docs updated: `docs/project.md` (two invariant lines changed, one added), `docs/architecture.md` (moves table, AI move section), `README.md` (schema line), `BACKLOG.md` (local only, git-ignored).
-
-Build review of change 4: one medium finding (the G17a edit after the gates commit), applied: kept to the plan's scope and disclosed in #5 (`plans/ai-chat-voice.impl-review.md`). Pushed.
-
-Live check of change 4, 2026-12-15, asked by the user ("Yes, run it"): session `live-mem-b025b3` on the test database, real Groq, mood `confident`. 8 typed messages, 8 AI replies, 8 calls, 8 attempts, 0 retries, 0 fallbacks; `ai_line` stored on all 8 AI rows. The AI kept the chat going and did not repeat its greeting. It recalled "hiking" when asked (msg 5) and brought up "those trails" later (msg 7). Miss: msg 6, "what was I doing before this game?", got "You were hiking!" instead of work. The "work" line was 8 lines back, outside the 6-line window. Small slip: reply 1 said "Taking the center." (the SAY clause asks for no moves or squares). Script: the session scratchpad, not kept in the repo.
+Docs updated: `docs/project.md` (CHAT invariant changed, `chat_summary` line added), `docs/architecture.md`, `BACKLOG.md` (local only, git-ignored: planted instructions can live in the notes).
 
 ## Next step
 
-The user reviews and merges #4, then #5. To try chat memory in the browser, restart the backend first: the test database was rebuilt.
+Build review of change 5 (fresh `build-reviewer`), then push and update #5's body.
 
 ## Needs the user
 
-- **Blocking before deploy:** apply `backend/schema.sql` to the compose `db` and to production before this code runs there. Without it, single-player AI turns fail; two-player games and human moves keep working.
-- Memory reaches back 6 lines (3 exchanges). Older facts drop out (live check, msg 6). A bigger window changes the approved invariant: a user decision.
-- The test database was rebuilt; the backend left running from before may need a restart.
-- Merge order: #4, then #5. Both target `main`.
+- **Blocking before deploy:** apply `backend/schema.sql` to the compose `db` and to production before #5 runs there. It adds `ai_line` and `chat_summary`. Without them, every AI turn after ply 1 fails, and an AI opening move whose reply has a line or notes fails at its insert after its paid Groq call (the next nudge pays again). Two-player games and human moves keep working.
+- Reply length with notes is unmeasured. A reply cut off at `LLM_MAX_TOKENS` 400 is broken JSON: 3 paid attempts, then a silent fallback move. Raising the limit needs the user's OK.
+- Note quality is unmeasured. A live check runs only if the user asks.
+- Merge order: #4, then #5.
+- The test database was rebuilt; restart the backend before trying it in the browser.
