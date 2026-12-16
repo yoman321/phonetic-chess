@@ -27,6 +27,7 @@ from controller_operations.helpers import (
     status_from_board,
 )
 from controller_operations.llm import (
+    AI_CHAT_MAX_LINES,
     CallLog,
     explain_move_with_llm,
     pick_ai_move_with_llm,
@@ -437,6 +438,19 @@ def _ai_turn_task(db, socketio, sid):
         logger.exception("ai_turn: failed sid=%s", sid)
 
 
+def _ai_chat(rows, side):
+    """Turn chat rows (newest first) into ("you" | "them", text), oldest first."""
+    chat = []
+    for r in reversed(rows):
+        # A human row gives its typed text. An AI row gives only its line:
+        # its player_text is the mood, not speech.
+        ai_row = (r["ply"] % 2 == 1) == (side == "white")
+        text = r["ai_line"] if ai_row else r["player_text"]
+        if text:
+            chat.append(("you" if ai_row else "them", text))
+    return chat
+
+
 def ai_turn(db, socketio, sid):
     """Play the AI's move if, under the row lock, it is the AI's turn.
 
@@ -465,10 +479,19 @@ def ai_turn(db, socketio, sid):
             # odd plies are white's. A drag move stores NULL.
             humans_row = (prior_row["ply"] % 2 == 1) == (side == "black")
             heard = prior_row["player_text"] if humans_row else None
+            # The chat before HEARD's row. AI black: the human plays odd plies.
+            chat = _ai_chat(
+                moves_q.select_chat_before(
+                    cur, sid, prior_row["ply"], 1 if side == "black" else 0,
+                    AI_CHAT_MAX_LINES,
+                ),
+                side,
+            )
         else:
             last_move = None
             prior_tone = ""
             heard = None
+            chat = []
 
         mood = ai_mood(sid)
         socketio.emit(
@@ -492,6 +515,7 @@ def ai_turn(db, socketio, sid):
                 chosen_uci, tone_summary, say = pick_ai_move_with_llm(
                     mood, row["fen"], candidates, prior_tone, last_move,
                     heard=heard,
+                    chat=chat,
                     valid_ucis=all_legal_ucis,
                     on_retry=_on_llm_retry,
                     log=call_log,
@@ -524,7 +548,7 @@ def ai_turn(db, socketio, sid):
                 moves_q.insert_move(
                     cur, sid, ply, chosen_uci, san, tone_summary or None,
                     player_text=mood, pre_move_fen=row["fen"],
-                    prior_tone=prior_tone,
+                    prior_tone=prior_tone, ai_line=say,
                 )
         finally:
             socketio.emit(
