@@ -102,7 +102,7 @@ def test_g13_two_concurrent_ai_turns_play_one_move(app_module, pgdb, cleanup, mo
         calls.append(args)
         if len(calls) == 1:
             latch.wait_here()
-        return ("e7e5", "a tone", None)
+        return ("e7e5", "a tone", None, None)
 
     monkeypatch.setattr(sessions_ops, "pick_ai_move_with_llm", _parked)
     human_calls = _human_path_spy(monkeypatch)

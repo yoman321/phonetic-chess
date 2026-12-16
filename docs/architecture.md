@@ -115,8 +115,10 @@ maintains. `tone_summary` is NULL for dragged moves. LLM moves also save
 Nullable `intent` and `rationale` cache the on-demand explanation. Manual and
 old moves have NULL context; analysis data is never used to backfill it.
 Nullable `ai_line` holds an AI move's chat line (NULL with no line, on a
-fallback move, on human rows and on rows from before the column). An insert
-with no line never names the column.
+fallback move, on human rows and on rows from before the column). Nullable
+`chat_summary` holds the AI's notes on the chat from the same call (NULL when
+it gave none or on a fallback). An insert never names either column when its
+value is NULL.
 
 **llm_calls** — one row per committed LLM move, keyed by an
 identity `id`. It stores the session and target ply, request context, model and
@@ -289,11 +291,17 @@ words from the move just before the AI's ply (`moves.player_text`, read by
 like a conversation ("hi" gets a greeting back). It is null after a drag move,
 for the AI's opening move, or if that row is not the human's. It is a JSON
 string, data, and does not pick the move: the mood does. The prompt's `CHAT`
-field is the AI's memory of the chat: up to `AI_CHAT_MAX_LINES` (6) earlier
+field is the AI's memory of the chat: up to `AI_CHAT_MAX_LINES` (5) earlier
 lines of the same game, oldest first, as `["you" | "them", text]`, each cut to
 `AI_CHAT_LINE_MAX_CHARS` (140). `select_chat_before` reads them from `moves`
 only, before `HEARD`'s row: a human row's typed `player_text` and an AI row's
-`ai_line`. AI rows with only a mood, and drag moves, take no slot. `_clean_say` collapses whitespace, strips wrapping quotes
+`ai_line`. AI rows with only a mood, and drag moves, take no slot. Older chat
+lives in `CHAT_SUMMARY`: the AI's own notes (at most
+`AI_CHAT_SUMMARY_MAX_CHARS`, 400), which it rewrites each turn as the answer's
+`chat_summary` field and which are stored in `moves.chat_summary`.
+`select_latest_chat_summary` reads the latest non-NULL notes of this game's AI
+rows before the AI's ply. Missing notes store NULL, never retry, and leave the
+previous notes in force for the next turn. `_clean_say` collapses whitespace, strips wrapping quotes
 and caps it at `AI_SAY_MAX_CHARS` (140). The line is the move's `text`; with no
 usable line, the mood is. A missing line never retries. The line is stored in
 `moves.ai_line` (and verbatim in the attempt's `raw_content`), never in
