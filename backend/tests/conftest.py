@@ -188,7 +188,12 @@ def no_llm(monkeypatch):
         calls.append((args, kwargs))
         return ("e2e4", "tone")
 
+    def _ai_spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return ("e2e4", "tone", None)
+
     monkeypatch.setattr(sessions_ops, "pick_move_with_llm", _spy)
+    monkeypatch.setattr(sessions_ops, "pick_ai_move_with_llm", _ai_spy)
     return calls
 
 

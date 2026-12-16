@@ -63,7 +63,7 @@ which is local output and not committed.
 
 Single player: `POST /sessions` with `{"color": ..., "opponent": "ai"}` gives the
 other seat to the AI. The AI moves in the background after each human move, with
-a random mood as its phrase: one Groq call per AI move. `POST
+the game's one mood as its phrase: one Groq call per AI move. `POST
 /sessions/<sid>/ai-turn` with `{"playerToken": "..."}` asks it to move when it is
 its turn; the client sends it after joining the room.
 

@@ -4,6 +4,7 @@ Each function takes already-parsed inputs and returns the success
 payload. On any failure it raises ApiError; the controller's error
 handler turns that into the HTTP response.
 """
+import hashlib
 import json
 import random
 import time
@@ -25,7 +26,12 @@ from controller_operations.helpers import (
     room_name,
     status_from_board,
 )
-from controller_operations.llm import CallLog, explain_move_with_llm, pick_move_with_llm
+from controller_operations.llm import (
+    CallLog,
+    explain_move_with_llm,
+    pick_ai_move_with_llm,
+    pick_move_with_llm,
+)
 from controller_operations.presence import IDLE_TTL_SECONDS
 from error_logger import logger
 from queries import connections as connections_q
@@ -397,6 +403,16 @@ def say_move(db, socketio, sid, text, token):
 AI_MOODS = ("aggressive", "bold", "cautious", "sad", "confident", "playful")
 
 
+def ai_mood(sid):
+    """The AI's one mood for this game, so it reads as one person in chat.
+
+    From the session id: nothing to store, and the same after a restart or a
+    fallback move. SHA-256, not hash(), which is salted per process.
+    """
+    digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()
+    return AI_MOODS[int(digest, 16) % len(AI_MOODS)]
+
+
 def _ai_to_move(row, board, status):
     side = ai_color(row)
     return (
@@ -440,16 +456,21 @@ def ai_turn(db, socketio, sid):
             return
         all_legal_ucis = {m.uci() for m in board.legal_moves}
 
+        side = ai_color(row)
         prior_row = moves_q.select_last_move(cur, sid)
         if prior_row:
             last_move = (prior_row["uci"], prior_row["san"])
             prior_tone = prior_row["tone_summary"] or ""
+            # Only the human's own typed words: an AI row holds a mood, and
+            # odd plies are white's. A drag move stores NULL.
+            humans_row = (prior_row["ply"] % 2 == 1) == (side == "black")
+            heard = prior_row["player_text"] if humans_row else None
         else:
             last_move = None
             prior_tone = ""
+            heard = None
 
-        mood = random.choice(AI_MOODS)
-        side = ai_color(row)
+        mood = ai_mood(sid)
         socketio.emit(
             "thinking", {"on": True, "side": side, "status": "thinking"},
             to=room_name(sid),
@@ -468,8 +489,9 @@ def ai_turn(db, socketio, sid):
                 sid, board.ply() + 1, row["fen"], mood, candidates, prior_tone
             )
             try:
-                chosen_uci, tone_summary = pick_move_with_llm(
+                chosen_uci, tone_summary, say = pick_ai_move_with_llm(
                     mood, row["fen"], candidates, prior_tone, last_move,
+                    heard=heard,
                     valid_ucis=all_legal_ucis,
                     on_retry=_on_llm_retry,
                     log=call_log,
@@ -481,8 +503,8 @@ def ai_turn(db, socketio, sid):
                 # board is worse than a quiet engine move. It keeps NULL
                 # explanation context and writes no call log.
                 logger.exception("ai_turn: llm_failed_fallback sid=%s", sid)
-                chosen_uci, tone_summary, mood, call_log = (
-                    candidates[0][0], None, None, None
+                chosen_uci, tone_summary, mood, call_log, say = (
+                    candidates[0][0], None, None, None, None
                 )
             if chosen_uci not in all_legal_ucis:
                 raise ValueError(f"ai_turn: not a legal move {chosen_uci!r}")
@@ -520,8 +542,11 @@ def ai_turn(db, socketio, sid):
         "evalCp": evaluate(board),
     }
     if mood is not None:
+        # The chat line is a side output; with none, the mood is still true
+        # data about this move. player_text above stays the mood: it is what
+        # picked the move, so the "?" card explains it.
         payload.update(
-            {"text": mood, "tone_summary": tone_summary,
+            {"text": say or mood, "tone_summary": tone_summary,
              "priorTone": prior_tone or ""}
         )
     socketio.emit("move", payload, to=room_name(sid))
