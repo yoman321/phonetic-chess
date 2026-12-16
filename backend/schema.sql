@@ -29,6 +29,9 @@ ALTER TABLE moves ADD COLUMN IF NOT EXISTS pre_move_fen TEXT;
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS prior_tone TEXT;
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS intent TEXT;
 ALTER TABLE moves ADD COLUMN IF NOT EXISTS rationale TEXT;
+-- The AI's chat line, read back as its memory of the chat. NULL when it had
+-- none; never the mood (that stays in player_text).
+ALTER TABLE moves ADD COLUMN IF NOT EXISTS ai_line TEXT;
 
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_disconnected_at TIMESTAMPTZ;
 
