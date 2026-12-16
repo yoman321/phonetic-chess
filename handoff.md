@@ -26,9 +26,11 @@ Verify passed: backend 328 passed, 11 skips (all live-provider; G18 and G21 ran 
 
 Docs updated: `docs/project.md` (two invariant lines changed, one added), `docs/architecture.md` (moves table, AI move section), `README.md` (schema line), `BACKLOG.md` (local only, git-ignored).
 
+Build review of change 4: one medium finding (the G17a edit after the gates commit), applied: kept to the plan's scope and disclosed in the pull request (`plans/ai-chat-voice.impl-review.md`). Pushed; pull request #3's body updated with change 4 and the blocking deploy note at the top.
+
 ## Next step
 
-Build review (fresh `build-reviewer`), then push and update pull request #3's body.
+The user tries chat memory in the browser and reviews #3. Restart the backend first: the test database was rebuilt.
 
 ## Needs the user
 
