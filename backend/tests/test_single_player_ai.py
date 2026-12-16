@@ -1,10 +1,11 @@
 """plans/single-player-ai.md, gates G1-G10 (fast tier, fakes only).
 
 The AI holds a colour through a server-held token that starts with `ai:`. It
-moves in a background task after the human's move commits, picks a random mood
-as its message, and falls back to the first move of `rank_moves` when the LLM
+moves in a background task after the human's move commits, plays in one mood
+per game, from the session id, and falls back to the first move of `rank_moves` when the LLM
 fails. No gate reaches Groq.
 """
+import hashlib
 import json
 import time
 import urllib.error
@@ -32,6 +33,11 @@ AI_TOKEN = AI_TOKEN_PREFIX + "x" * 32
 E4_ROW = {"ply": 1, "uci": "e2e4", "san": "e4", "tone_summary": "eager",
           "player_text": None}
 SIX_MOODS = ("aggressive", "bold", "cautious", "sad", "confident", "playful")
+
+
+def expected_mood(sid):
+    """The game's one mood, computed here so the code never grades itself."""
+    return SIX_MOODS[int(hashlib.sha256(sid.encode("utf-8")).hexdigest(), 16) % 6]
 
 
 class _CreateCursor(FakeCursor):
@@ -212,7 +218,7 @@ def test_g4_say_move_schedules_an_ai_turn_only_in_an_ai_game(monkeypatch):
 
 # --- G5: the AI's turn ------------------------------------------------------
 
-def test_g5_ai_turn_plays_one_llm_move_with_a_random_mood(socketio, monkeypatch):
+def test_g5_ai_turn_plays_one_llm_move_with_the_games_mood(socketio, monkeypatch):
     assert tuple(sessions_ops.AI_MOODS) == SIX_MOODS
     calls, human_calls = _recording_ai_llm(monkeypatch)
     cursor = FakeCursor(_ai_game(), last_move_row=E4_ROW)
@@ -223,7 +229,7 @@ def test_g5_ai_turn_plays_one_llm_move_with_a_random_mood(socketio, monkeypatch)
     assert len(calls) == 1
     args, kwargs = calls[0]
     mood = args[0]
-    assert mood in SIX_MOODS
+    assert mood == expected_mood("sess0001")
     assert len(kwargs["valid_ucis"]) == 20
 
     moves = socketio.events("move")

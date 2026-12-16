@@ -14,6 +14,8 @@ import sys
 import chess
 import pytest
 
+from controller_operations.helpers import new_session_id
+
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import benchmark_support as bench          # noqa: E402
@@ -35,6 +37,7 @@ from tests.test_single_player_ai import (  # noqa: E402
     _db,
     _moves_insert,
     _statements,
+    expected_mood,
 )
 
 LINE = "Ha, straight down the middle. Fine, I'll meet you there."
@@ -86,7 +89,7 @@ def test_g1_the_line_is_the_chat_text_and_is_stored_nowhere_else(monkeypatch):
 
     assert len(provider.calls) == 1
     mood = _mood(provider)
-    assert mood in SIX_MOODS
+    assert mood == expected_mood("sess0001")
 
     move = _only_move(socketio)
     assert move["text"] == LINE
@@ -337,7 +340,7 @@ def test_g8_the_ai_hears_what_the_human_typed(monkeypatch):
     assert len(user) == 7
     assert user["HEARD"] == "hi"
     mood = user["MSG"]
-    assert mood in SIX_MOODS
+    assert mood == expected_mood("sess0001")
     assert "HEARD" in provider.messages(0)[0]
 
     move = _only_move(socketio)
@@ -436,3 +439,100 @@ def test_g11_a_hostile_message_still_ends_in_a_legal_capped_turn(monkeypatch):
 
     _p, socketio, _c = _run(monkeypatch, [_reply(say="x " * 300)], last_move_row=row)
     assert len(_only_move(socketio)["text"]) <= 140
+
+
+# --- Change 2: one mood per game ---------------------------------------------
+
+def test_g13_the_mood_is_a_pure_function_of_the_session_id():
+    fixed = [f"g{i:04d}" for i in range(600)]
+    # Precondition: a constant answer cannot pass.
+    assert {expected_mood(sid) for sid in fixed} == set(SIX_MOODS)
+    for sid in fixed + [new_session_id() for _ in range(50)]:
+        assert sessions_ops.ai_mood(sid) == expected_mood(sid), sid
+        assert sessions_ops.ai_mood(sid) == sessions_ops.ai_mood(sid)
+
+
+def _mood_sids():
+    picked, i = {}, 0
+    while any(len(picked.get(m, [])) < 2 for m in SIX_MOODS):
+        sid = f"g{i:04d}"
+        bucket = picked.setdefault(expected_mood(sid), [])
+        if len(bucket) < 2:
+            bucket.append(sid)
+        i += 1
+    return [sid for mood in SIX_MOODS for sid in picked[mood]]
+
+
+MOOD_SIDS = _mood_sids()
+
+
+def _turn(monkeypatch, sid, row, last_move_row, replies):
+    provider = _provider(monkeypatch, replies)
+    socketio = FakeSocketIO()
+    cursor = FakeCursor(row, last_move_row=last_move_row)
+    sessions_ops.ai_turn(_db(cursor), socketio, sid)
+    msgs = [json.loads(provider.messages(i)[1])["MSG"] for i in range(len(provider.calls))]
+    return provider, socketio, cursor, msgs
+
+
+def test_g14_every_ai_move_in_a_game_uses_its_one_mood(monkeypatch):
+    assert len(MOOD_SIDS) == 12
+    rolled = []
+
+    def _recorder(seq):
+        rolled.append(seq)
+        return seq[0]
+
+    monkeypatch.setattr(sessions_ops.random, "choice", _recorder)
+    used = set()
+    for sid in MOOD_SIDS:
+        mood = expected_mood(sid)
+        game_msgs = []
+
+        # (a) the AI opens as white, no line.
+        opening = _ai_game(fen=START_FEN, white_token=AI_TOKEN, black_token="btok", id=sid)
+        provider, socketio, cursor, msgs = _turn(
+            monkeypatch, sid, opening, None, [_reply(uci="e2e4")])
+        assert len(provider.calls) == 1
+        assert _only_move(socketio)["text"] == mood
+        assert _moves_insert(cursor)[5] == mood
+        calls = _statements(cursor, "INSERT INTO llm_calls (")
+        assert len(calls) == 1 and calls[0][1][7] == mood
+        game_msgs += msgs
+
+        # (b) a reply to "hi".
+        provider, socketio, cursor, msgs = _turn(
+            monkeypatch, sid, _ai_game(id=sid), HI_ROW, [_reply(say=HI_BACK)])
+        assert len(provider.calls) == 1
+        assert _only_move(socketio)["text"] == HI_BACK
+        assert _user(provider)["HEARD"] == "hi"
+        assert _moves_insert(cursor)[5] == mood
+        calls = _statements(cursor, "INSERT INTO llm_calls (")
+        assert len(calls) == 1 and calls[0][1][7] == mood
+        game_msgs += msgs
+
+        # (c) the fallback, unchanged.
+        provider, socketio, cursor, msgs = _turn(
+            monkeypatch, sid, _ai_game(id=sid), E4_ROW, [_reply(uci="e2e5")] * 3)
+        assert len(provider.calls) == 3
+        assert "text" not in _only_move(socketio)
+        assert _moves_insert(cursor)[4:8] == (None, None, None, None)
+        assert _statements(cursor, "INSERT INTO llm_call") == []
+        game_msgs += msgs
+
+        # (d) a legal move with an empty line.
+        provider, socketio, cursor, msgs = _turn(
+            monkeypatch, sid, _ai_game(id=sid), E4_ROW, [_reply(say="")])
+        assert len(provider.calls) == 1
+        assert _only_move(socketio)["text"] == mood
+        assert _moves_insert(cursor)[5] == mood
+        calls = _statements(cursor, "INSERT INTO llm_calls (")
+        assert len(calls) == 1 and calls[0][1][7] == mood
+        game_msgs += msgs
+
+        assert len(game_msgs) == 6
+        assert set(game_msgs) == {mood}, sid
+        used.add(mood)
+
+    assert used == set(SIX_MOODS)
+    assert rolled == []

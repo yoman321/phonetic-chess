@@ -402,6 +402,11 @@ def say_move(db, socketio, sid, text, token):
 AI_MOODS = ("aggressive", "bold", "cautious", "sad", "confident", "playful")
 
 
+def ai_mood(sid):
+    # stub for the ai-chat-voice gates
+    return None
+
+
 def _ai_to_move(row, board, status):
     side = ai_color(row)
     return (
