@@ -4,7 +4,9 @@ _Last updated: 2026-12-15 (ai-chat-voice, change 4)._
 
 ## Current work
 
-Feature `ai-chat-voice`, pull request #3 (https://github.com/yoman321/phonetic-chess/pull/3, base `single-player-ai`). Plan: `plans/ai-chat-voice.md` (frozen, change 4).
+Feature `ai-chat-voice`, change 4: pull request #5 (https://github.com/yoman321/phonetic-chess/pull/5, `ai-chat-voice` → `main`). Plan: `plans/ai-chat-voice.md` (frozen, change 4).
+
+The stacked pull requests merged into each other, not into `main`: #1 into `main`, #2 into `chore/agent-kit`, #3 (changes 1-3) into `single-player-ai`. So `main` had none of the AI work. On the user's yes ("Yes, open both"), two pull requests into `main`: #4 (https://github.com/yoman321/phonetic-chess/pull/4, `single-player-ai` → `main`, the already-reviewed #2 and #3; verify passed on a clean worktree: 306 passed, 11 live-provider skips, frontend 20, lint and build exit 0) and #5 (change 4). Merge #4 first; #5's diff is then change 4 only. #3's description was edited by mistake with change 4, then restored to its original.
 
 Change 4, asked 2026-12-15: "there are issues with how the ai is answering, check the handoff about it". Of the handoff's weak spots the user picked "Forgets the chat" and "Bubble vs '?' card", then said of the card: "no this ok, the bubble only explains the mood, make the change for the other issue only". So change 4 is chat memory only. The "?" card still explains the mood (A3, by the user's choice).
 
@@ -26,17 +28,17 @@ Verify passed: backend 328 passed, 11 skips (all live-provider; G18 and G21 ran 
 
 Docs updated: `docs/project.md` (two invariant lines changed, one added), `docs/architecture.md` (moves table, AI move section), `README.md` (schema line), `BACKLOG.md` (local only, git-ignored).
 
-Build review of change 4: one medium finding (the G17a edit after the gates commit), applied: kept to the plan's scope and disclosed in the pull request (`plans/ai-chat-voice.impl-review.md`). Pushed; pull request #3's body updated with change 4 and the blocking deploy note at the top.
+Build review of change 4: one medium finding (the G17a edit after the gates commit), applied: kept to the plan's scope and disclosed in #5 (`plans/ai-chat-voice.impl-review.md`). Pushed.
 
 Live check of change 4, 2026-12-15, asked by the user ("Yes, run it"): session `live-mem-b025b3` on the test database, real Groq, mood `confident`. 8 typed messages, 8 AI replies, 8 calls, 8 attempts, 0 retries, 0 fallbacks; `ai_line` stored on all 8 AI rows. The AI kept the chat going and did not repeat its greeting. It recalled "hiking" when asked (msg 5) and brought up "those trails" later (msg 7). Miss: msg 6, "what was I doing before this game?", got "You were hiking!" instead of work. The "work" line was 8 lines back, outside the 6-line window. Small slip: reply 1 said "Taking the center." (the SAY clause asks for no moves or squares). Script: the session scratchpad, not kept in the repo.
 
 ## Next step
 
-The user tries chat memory in the browser and reviews #3. Restart the backend first: the test database was rebuilt.
+The user reviews and merges #4, then #5. To try chat memory in the browser, restart the backend first: the test database was rebuilt.
 
 ## Needs the user
 
 - **Blocking before deploy:** apply `backend/schema.sql` to the compose `db` and to production before this code runs there. Without it, single-player AI turns fail; two-player games and human moves keep working.
 - Memory reaches back 6 lines (3 exchanges). Older facts drop out (live check, msg 6). A bigger window changes the approved invariant: a user decision.
 - The test database was rebuilt; the backend left running from before may need a restart.
-- Pull requests for `chore/agent-kit` (#1) and `single-player-ai` are still open. Merge order: #1, then `single-player-ai`, then #3.
+- Merge order: #4, then #5. Both target `main`.
