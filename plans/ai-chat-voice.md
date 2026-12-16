@@ -186,6 +186,11 @@ To `BACKLOG.md`: the AI remembering its own earlier lines, or more than the last
 5. **Low** — Design 2, Storage / A3. The bubble shows the line while "Move: …" and the "?" card explain the mood word. A user will see the two differ. The plan logs this as an assumption, which is enough. Fix: copy A3 into the pull request's open list.
 6. **Low** — Header. The branch is cut from `single-player-ai`, not `main` (the `feature` skill, step 1). The plan does not say which base the pull request targets. Fix: state the base (the `single-player-ai` branch, or `chore/agent-kit` if it is still stacked) so the diff shows only this work.
 
+### Change 1
+
+1. **Low** — Change Gates, G12 (the NULL half). `kwargs.get("heard") is None` is true before the work exists, because `ai_turn` passes no `heard` and `.get` returns `None` for a missing key. That half is not a gate. Fix: assert `"heard" in kwargs and kwargs["heard"] is None`.
+2. **Low** — Change Goal, "Done when". It says "G1-G7 still pass", but the same change edits G7 (key set 6 becomes 7, `test_ai_chat_voice.py:251-252`). Fix: say "G1-G6 unchanged, G7 moved to the 7-key spec in the gate commit".
+
 ## Decisions
 
 1. **Applied another way.** Confirmed: G6 (`test_single_player_ai.py:230`) and G13 (`test_single_player_ai_db.py:106`) would leave the real `pick_move_with_llm` live in the gate commit. A raising spy alone does not work: `ai_turn`'s `except Exception` (`sessions_ops.py:478`) swallows `AssertionError` and plays the fallback, so G6 would still pass. Instead every moved `ai_turn` test installs a human-path spy that records and raises, and asserts its record list is empty (Gates, "Existing tests that move").
