@@ -45,10 +45,11 @@ Live check of change 2, session `u70i9jxs` (mood `playful` by `ai_mood`), same 8
 Still weak then: "hi" got a greeting but not "how are you"; no memory of its own lines.
 
 Change 3: an experiment against real Groq (`plans/ai-chat-voice/say-prompt-experiment.md`) showed the prompt, not model size, was the cause: lines asking how the player is, current prompt 0/18, clearer SAY clause 12/18, `openai/gpt-oss-120b` with the old prompt 3/18. The SAY clause and OUT placeholder now use the tested wording ("reply to it first … then keep the chat going … MSG only colors your tone"). No model change. Plan amended, graded (1 medium, 2 low), decided (all applied), gates G15-G16 seen failing first, built. Verify passed: backend 306 passed, 11 skips (all live-provider); frontend 20 passed; lint and build clean.
+Build review of change 3: no findings. Pushed. E3 live check (12 "hi" calls through `pick_ai_move_with_llm`, free-tier key, per the user's own chat words): 9/12 lines ask how the player is (pass line 7/12; old prompt 0/12); 12/12 contain "?". The 3 misses were aggressive ×2 and confident ×1 ("Ready to crush it? Let's go."). Sample: sad, "hi. i'm actually feeling a bit down today. how are you?".
 
 ## Next step
 
-Build review of change 3, push, update #3, then the E3 live check (12 "hi" calls on the free-tier key; pass line: at least 7/12 ask how the player is), then the user tries it in the browser.
+The user tries it in the browser, then reviews #3. The test database, backend (real key) and `npm run dev` were left running for that.
 
 ## Needs the user
 
