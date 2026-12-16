@@ -29,7 +29,8 @@ AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
 # White to move, and Qh5 (d1h5) mates.
 WHITE_MATES_IN_ONE = "rnbqkbnr/ppppp2p/8/5pp1/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3"
 AI_TOKEN = AI_TOKEN_PREFIX + "x" * 32
-E4_ROW = {"ply": 1, "uci": "e2e4", "san": "e4", "tone_summary": "eager"}
+E4_ROW = {"ply": 1, "uci": "e2e4", "san": "e4", "tone_summary": "eager",
+          "player_text": None}
 SIX_MOODS = ("aggressive", "bold", "cautious", "sad", "confident", "playful")
 
 

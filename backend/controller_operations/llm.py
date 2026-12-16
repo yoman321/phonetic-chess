@@ -153,6 +153,8 @@ _MOOD_MAP = (
 
 # A guard, not a target: the prompt asks for under 20 words (~100-120 chars).
 AI_SAY_MAX_CHARS = 140
+# stub for the ai-chat-voice gates
+AI_HEARD_MAX_CHARS = 0
 
 
 def build_move_prompt(
@@ -178,6 +180,7 @@ def build_move_prompt(
 
 def build_ai_move_prompt(
     mood, fen, candidates, prior_tone_summary="", last_move=None,
+    heard=None,  # stub for the ai-chat-voice gates: ignored until the build
 ):
     """Return the system and user messages for an AI move and its chat line.
 
@@ -377,6 +380,7 @@ def pick_move_with_llm(
 
 def pick_ai_move_with_llm(
     mood, fen, candidates, prior_tone_summary="", last_move=None,
+    heard=None,  # stub for the ai-chat-voice gates: ignored until the build
     valid_ucis=None, on_retry=None, log=None, normalize=None,
     _client_override=None, _sleeper=None,
 ):
