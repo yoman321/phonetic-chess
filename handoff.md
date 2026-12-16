@@ -28,6 +28,8 @@ Docs updated: `docs/project.md` (two invariant lines changed, one added), `docs/
 
 Build review of change 4: one medium finding (the G17a edit after the gates commit), applied: kept to the plan's scope and disclosed in the pull request (`plans/ai-chat-voice.impl-review.md`). Pushed; pull request #3's body updated with change 4 and the blocking deploy note at the top.
 
+Live check of change 4, 2026-12-15, asked by the user ("Yes, run it"): session `live-mem-b025b3` on the test database, real Groq, mood `confident`. 8 typed messages, 8 AI replies, 8 calls, 8 attempts, 0 retries, 0 fallbacks; `ai_line` stored on all 8 AI rows. The AI kept the chat going and did not repeat its greeting. It recalled "hiking" when asked (msg 5) and brought up "those trails" later (msg 7). Miss: msg 6, "what was I doing before this game?", got "You were hiking!" instead of work. The "work" line was 8 lines back, outside the 6-line window. Small slip: reply 1 said "Taking the center." (the SAY clause asks for no moves or squares). Script: the session scratchpad, not kept in the repo.
+
 ## Next step
 
 The user tries chat memory in the browser and reviews #3. Restart the backend first: the test database was rebuilt.
@@ -35,6 +37,6 @@ The user tries chat memory in the browser and reviews #3. Restart the backend fi
 ## Needs the user
 
 - **Blocking before deploy:** apply `backend/schema.sql` to the compose `db` and to production before this code runs there. Without it, single-player AI turns fail; two-player games and human moves keep working.
-- Memory quality is unmeasured. A live check (about 8 Groq calls, one scripted game) runs only if the user asks.
+- Memory reaches back 6 lines (3 exchanges). Older facts drop out (live check, msg 6). A bigger window changes the approved invariant: a user decision.
 - The test database was rebuilt; the backend left running from before may need a restart.
 - Pull requests for `chore/agent-kit` (#1) and `single-player-ai` are still open. Merge order: #1, then `single-player-ai`, then #3.
