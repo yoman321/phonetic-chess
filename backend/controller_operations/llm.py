@@ -156,6 +156,8 @@ AI_SAY_MAX_CHARS = 140
 # The human's text has no length cap of its own; this bounds what one pasted
 # wall of text can add to the AI's call (~70 input tokens).
 AI_HEARD_MAX_CHARS = 280
+AI_CHAT_MAX_LINES = 0       # stub for the ai-chat-voice gates
+AI_CHAT_LINE_MAX_CHARS = 0  # stub for the ai-chat-voice gates
 
 
 def build_move_prompt(
@@ -181,7 +183,7 @@ def build_move_prompt(
 
 def build_ai_move_prompt(
     mood, fen, candidates, prior_tone_summary="", last_move=None,
-    heard=None,
+    heard=None, chat=None,  # chat: stub for the ai-chat-voice gates
 ):
     """Return the system and user messages for an AI move and its chat line.
 
@@ -391,7 +393,8 @@ def pick_move_with_llm(
 
 def pick_ai_move_with_llm(
     mood, fen, candidates, prior_tone_summary="", last_move=None,
-    heard=None, valid_ucis=None, on_retry=None, log=None, normalize=None,
+    heard=None, chat=None, valid_ucis=None, on_retry=None, log=None,
+    normalize=None,  # chat: stub for the ai-chat-voice gates
     _client_override=None, _sleeper=None,
 ):
     """Ask Groq for the AI's move and a casual chat line, in one call.

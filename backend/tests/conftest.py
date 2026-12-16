@@ -97,12 +97,14 @@ def fake_session_row(**overrides):
 class FakeCursor:
     """Answers the query shapes sessions_ops reaches through queries/."""
 
-    def __init__(self, session_row, last_move_row=None, fail_on=None):
+    def __init__(self, session_row, last_move_row=None, fail_on=None, chat_rows=()):
         self.session_row = session_row
         self.last_move_row = last_move_row
+        self.chat_rows = chat_rows  # newest first, as select_chat_before returns
         self.fail_on = fail_on      # substring; execute() raises when it matches
         self.executed = []
         self._result = None
+        self._rows = []
 
     def execute(self, sql, params=None):
         collapsed = " ".join(sql.split())
@@ -122,6 +124,11 @@ class FakeCursor:
             self._result = {"idle": False}
         elif collapsed.startswith("SELECT") and "FROM sessions" in collapsed:
             self._result = self.session_row
+        elif (collapsed.startswith("SELECT") and "FROM moves" in collapsed
+              and "ai_line" in collapsed):
+            # The chat window: a fetchall query, so it answers in rows.
+            self._result = None
+            self._rows = list(self.chat_rows)
         elif collapsed.startswith("SELECT") and "FROM moves" in collapsed:
             self._result = self.last_move_row
         else:
@@ -133,6 +140,10 @@ class FakeCursor:
 
     def fetchone(self):
         return self._result
+
+    def fetchall(self):
+        rows, self._rows = self._rows, []
+        return rows
 
     def __enter__(self):
         return self
