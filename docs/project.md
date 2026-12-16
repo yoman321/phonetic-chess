@@ -77,7 +77,7 @@ Check that the database tests ran, not skipped: `-rs` lists every skip with its 
 
 ### Databases
 
-- Test database: `phonetic_chess` on **127.0.0.1:55432**, started by `backend/scripts/testdb.sh`. Throwaway. Use it freely. `backend/tests/conftest.py` forces `DATABASE_URL` to it (or to `TEST_DATABASE_URL`), so the suite never reaches another database.
+- Test database: `phonetic_chess` on **127.0.0.1:55432**, started by `backend/scripts/testdb.sh`. Throwaway. Use it freely. `backend/tests/conftest.py` forces `DATABASE_URL` to it (or to `TEST_DATABASE_URL`), so the suite never reaches another database. In CI, `TESTDB_PORT=auto`: Docker picks a free port and `testdb.sh` prints the `TEST_DATABASE_URL` line.
 - Compose `db` service, volume `db_data`: the user's local game data. Ask before reading it. Never point tests at it.
 - Production: the database on the EC2 host behind https://phoneticchess.duckdns.org. Agents never touch it. The `deploy` CI job does, on a push to `main`, once the user sets `DEPLOY_ENABLED`: it re-runs `backend/schema.sql` there (approved by the user, 2026-12-16, `plans/ci-cd.md`).
 
