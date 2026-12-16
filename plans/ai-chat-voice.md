@@ -274,6 +274,12 @@ To `BACKLOG.md`: the player choosing the AI's mood or personality. Not done: a m
 1. **Low** — Change Gates, G12 (the NULL half). `kwargs.get("heard") is None` is true before the work exists, because `ai_turn` passes no `heard` and `.get` returns `None` for a missing key. That half is not a gate. Fix: assert `"heard" in kwargs and kwargs["heard"] is None`.
 2. **Low** — Change Goal, "Done when". It says "G1-G7 still pass", but the same change edits G7 (key set 6 becomes 7, `test_ai_chat_voice.py:251-252`). Fix: say "G1-G6 unchanged, G7 moved to the 7-key spec in the gate commit".
 
+### Change 2
+
+1. **Low** — Change 2, Design "Docs". The plan updates `docs/architecture.md:275` but not `README.md:66`, which also says the AI sends "a random mood as its phrase". `AGENTS.md` ("Before ending a session") and `feature` step 8 require the docs the work invalidated. Fix: add `README.md:66` to the Docs list, reworded to "the game's one mood".
+2. **Low** — Change 2, Design "Docs" and "Out of scope". `BACKLOG.md:41` (the single-player-ai entry) also says "sends a random mood to Groq". Fix: say whether that line is edited or left as history; if edited, add it to the Docs list.
+3. **Low** — Change 2, "Existing tests that move" (G1, G8, single-player-ai G5). Each tightened test passes by chance 1 time in 6 before the change, so the gate-commit run can show them green. The plan says so, but "show each failing" in Order of work 1 names only G13 and G14. Fix: say in Order of work 1 that these three may show green in the gate commit, and that G13 and G14 are the only proof of the failing state.
+
 ## Decisions
 
 1. **Applied another way.** Confirmed: G6 (`test_single_player_ai.py:230`) and G13 (`test_single_player_ai_db.py:106`) would leave the real `pick_move_with_llm` live in the gate commit. A raising spy alone does not work: `ai_turn`'s `except Exception` (`sessions_ops.py:478`) swallows `AssertionError` and plays the fallback, so G6 would still pass. Instead every moved `ai_turn` test installs a human-path spy that records and raises, and asserts its record list is empty (Gates, "Existing tests that move").
