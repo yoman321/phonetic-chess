@@ -278,8 +278,9 @@ session id. It is the same on every AI move, after a restart and after a
 fallback move, and is never stored on the game. (This replaces A1 of
 `plans/single-player-ai.md`, a new mood each move.) It calls `pick_ai_move_with_llm` with it as the message. That
 is the same validation and retry loop as a human's phrase, with its own prompt
-(`build_ai_move_prompt`): the answer adds a `say` field, one casual line to the
-opponent in that mood. The prompt's `HEARD` field carries the human's own typed
+(`build_ai_move_prompt`): the answer adds a `say` field, a chat message to the
+opponent: it answers `HEARD` first and keeps the chat going (a greeting gets a
+greeting back and a question); the mood only colors its tone. The prompt's `HEARD` field carries the human's own typed
 words from the move just before the AI's ply (`moves.player_text`, read by
 `select_last_move`, cut to `AI_HEARD_MAX_CHARS`, 280), so the line answers them
 like a conversation ("hi" gets a greeting back). It is null after a drag move,
