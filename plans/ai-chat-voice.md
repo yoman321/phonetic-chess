@@ -1,6 +1,6 @@
 # The AI talks like a person
 
-_Status: draft 2026-12-15 (change 2)._ The body below was frozen 2026-12-15 and built; it stands except where `## Change 2026-12-15: reply to the player's words` supersedes it (A4, and one Out of scope item). Asked by the user, 2026-12-15, right after `plans/single-player-ai.md` shipped: "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have". Branch `ai-chat-voice`, cut from `single-player-ai`. The pull request targets `single-player-ai` (whose own pull request is still open against `chore/agent-kit`), so its diff shows only this work.
+_Status: frozen 2026-12-15 (change 2)._ The body below was frozen 2026-12-15 and built; it stands except where `## Change 2026-12-15: reply to the player's words` supersedes it (A4, and one Out of scope item). Asked by the user, 2026-12-15, right after `plans/single-player-ai.md` shipped: "just added AI gampley, but now we also need to change how the AI speak. What I want is not like giving orders type of text, but like more of a day to day conversion a person could have". Branch `ai-chat-voice`, cut from `single-player-ai`. The pull request targets `single-player-ai` (whose own pull request is still open against `chore/agent-kit`), so its diff shows only this work.
 
 ## Goal
 
@@ -206,7 +206,7 @@ The AI keeps one mood for the whole game. Every AI move picked by Groq in a game
   - `random.Random(sid).choice`: deterministic, but rests on CPython's seeding internals. sha256 is explicit.
   - The session id is public (it is in the game URL), so anyone can work out the mood. The mood is no secret: it is shown in chat and in the "?" card.
 - **Unchanged:** the prompts (`build_ai_move_prompt`, `build_move_prompt`), `HEARD` (Change 1), `say_move`, the payload's 10 keys, the retry loop, the schema. No extra Groq call.
-- **Docs.** `docs/architecture.md`, AI move section: "It picks a random mood from `AI_MOODS`" becomes "It uses the game's one mood, `ai_mood(sid)`: a word from `AI_MOODS` chosen by the SHA-256 of the session id, the same on every AI move, after a restart and after a fallback move. It is never stored on the game. (This replaces A1 of `plans/single-player-ai.md`, a new mood each move.)" `docs/project.md`, Invariants, add one line (adding is allowed): "In a single-player game the AI has one mood for the whole game, `ai_mood(sid)`, from the SHA-256 of the session id. It is never re-rolled per move and never derived from the `ai:` token or Python's `hash()`." The pull request states the new invariant. `BACKLOG.md`, "Found while working": "Let the player choose the AI's mood or personality."
+- **Docs.** `docs/architecture.md`, AI move section: "It picks a random mood from `AI_MOODS`" becomes "It uses the game's one mood, `ai_mood(sid)`: a word from `AI_MOODS` chosen by the SHA-256 of the session id, the same on every AI move, after a restart and after a fallback move. It is never stored on the game. (This replaces A1 of `plans/single-player-ai.md`, a new mood each move.)" `docs/project.md`, Invariants, add one line (adding is allowed): "In a single-player game the AI has one mood for the whole game, `ai_mood(sid)`, from the SHA-256 of the session id. It is never re-rolled per move and never derived from the `ai:` token or Python's `hash()`." The pull request states the new invariant. `README.md:66`, the single-player paragraph: "with a random mood as its phrase" becomes "with the game's one mood as its phrase". `BACKLOG.md`, "Found while working": "Let the player choose the AI's mood or personality." `BACKLOG.md:41`, under "Closed 2026-12-15 — playing against a bot", is left as is: it records what `plans/single-player-ai.md` built, and that section is history, not current behaviour.
 
 ### Invariants kept
 
@@ -254,9 +254,9 @@ To `BACKLOG.md`: the player choosing the AI's mood or personality. Not done: a m
 
 ### Order of work
 
-1. Stub `ai_mood`, G13-G14, the tightened tests. Run them; show G13 and G14 failing for missing behaviour (G13: `None` is not a mood; G14: the recorder is not empty and the moods differ). Commit alone.
+1. Stub `ai_mood`, G13-G14, the tightened tests. Run them; show G13 and G14 failing for missing behaviour (G13: `None` is not a mood; G14: the recorder is not empty and the moods differ). G13 and G14 are the only proof of the failing state. The three tightened tests (G1, G8, single-player-ai G5) may show green in the gate commit, by the 1-in-6 chance above; that is expected, not a gate defect, and the commit message and pull request say so. Commit alone.
 2. `sessions_ops.py`: `import hashlib`, `ai_mood`, `mood = ai_mood(sid)` in `ai_turn`. Commit.
-3. Docs (Design), `BACKLOG.md`, `handoff.md`. Commit.
+3. Docs (Design: `docs/architecture.md`, `docs/project.md`, `README.md:66`), `BACKLOG.md`, `handoff.md`. Commit.
 4. Verify (`docs/project.md`).
 5. Push `ai-chat-voice`; update pull request #3's body: this change, its findings and decisions, D1-D4, the new invariant, and that it supersedes A1 of `plans/single-player-ai.md`.
 
@@ -293,3 +293,9 @@ To `BACKLOG.md`: the player choosing the AI's mood or personality. Not done: a m
 
 1. **Applied.** Confirmed: `ai_turn` calls `pick_ai_move_with_llm` with no `heard` kwarg (`sessions_ops.py:476-482`), so `kwargs.get("heard") is None` holds before the work. G12's NULL half now asserts `"heard" in kwargs and kwargs["heard"] is None`.
 2. **Applied.** Confirmed: G7 asserts `len(parsed) == 6` (`test_ai_chat_voice.py:252`), and this change moves it to 7 keys. "Done when" now says G1-G6 pass unchanged and G7 passes as moved to the 7-key spec in the gate commit.
+
+### Change 2
+
+1. **Applied.** Confirmed: `README.md:66` says "a random mood as its phrase". Design "Docs" now rewords it to "the game's one mood as its phrase", and Order of work 3 lists it.
+2. **Applied.** Confirmed: `BACKLOG.md:41` says "sends a random mood to Groq", under "Closed 2026-12-15 — playing against a bot". Design "Docs" now says it is left as is: it records what the frozen `plans/single-player-ai.md` built, so it is history, not a claim about current behaviour.
+3. **Applied.** Confirmed: G1 and G8 (`test_ai_chat_voice.py:89`, `:340`) and single-player-ai G5 (`test_single_player_ai.py:226`) assert `mood in SIX_MOODS` today; tightened to one word, each passes by chance 1 time in 6 before the change. Order of work 1 now says they may show green in the gate commit, and that G13 and G14 are the only proof of the failing state.
