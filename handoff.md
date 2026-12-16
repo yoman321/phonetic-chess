@@ -24,6 +24,8 @@ Docs updated: `docs/project.md` (CHAT invariant changed, `chat_summary` line add
 
 Build review of change 5: one low finding (a stale comment above `AI_CHAT_MAX_LINES`), applied; Verify re-run, same counts. Pushed; #6 opened.
 
+Live check of change 5, 2026-12-16, asked by the user ("Yes, run it"): session `live-mem-a866c6`, test database, real Groq, mood `confident`, the same 8 messages as change 4's check. 7 AI replies by the LLM (7 calls, 7 attempts, 0 retries; output 67-95 tokens, well under `LLM_MAX_TOKENS` 400); notes stored on all 7. The fix worked: msg 6, "what was I doing before this game?", got "You were just back from work!" (change 4 said "hiking"); msg 5 recalled hiking. The notes carried both facts from msg 4 on. Msg 8 hit Groq's free-tier cap (429, 100 requests per day for this model), so the AI played the engine fallback with no line and no notes, as designed. Weak spots: the notes repeat the opening moves and once got the sides wrong ("against my 1.d4 e5 opening"; the AI was black); reply 2 ("Ready to play?") ignored "just got back from work".
+
 ## Next step
 
 The user reviews and merges #6. To try the notes in the browser, restart the backend first: the test database was rebuilt.
@@ -31,6 +33,5 @@ The user reviews and merges #6. To try the notes in the browser, restart the bac
 ## Needs the user
 
 - **Blocking before deploy:** apply `backend/schema.sql` to the compose `db` and to production before `main` (with #5 and #6) runs there. It adds `ai_line` and `chat_summary`. Without them, every AI turn after ply 1 fails, and an AI opening move whose reply has a line or notes fails at its insert after its paid Groq call (the next nudge pays again). Two-player games and human moves keep working.
-- Reply length with notes is unmeasured. A reply cut off at `LLM_MAX_TOKENS` 400 is broken JSON: 3 paid attempts, then a silent fallback move. Raising the limit needs the user's OK.
-- Note quality is unmeasured. A live check runs only if the user asks.
+- Groq's free tier allows 100 requests per day for this model. Past it, every AI move is a silent engine fallback until the limit resets.
 - The test database was rebuilt; restart the backend before trying it in the browser.
