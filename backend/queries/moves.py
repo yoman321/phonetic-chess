@@ -14,9 +14,9 @@ def insert_move(
 
 
 def select_last_move(cur, sid):
-    """Return (ply, uci, san, tone_summary) for the latest move, or None."""
+    """Return (ply, uci, san, tone_summary, player_text) for the latest move, or None."""
     cur.execute(
-        "SELECT ply, uci, san, tone_summary FROM moves "
+        "SELECT ply, uci, san, tone_summary, player_text FROM moves "
         "WHERE session_id = %s ORDER BY ply DESC LIMIT 1",
         (sid,),
     )
