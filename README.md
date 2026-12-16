@@ -182,6 +182,118 @@ The app runs over HTTPS at **https://phoneticchess.duckdns.org**, deployed via:
 - **Caddy** — reverse proxy in front of the app that automatically provisions and
   renews a Let's Encrypt certificate, giving HTTPS with no manual cert management.
 
+### Automatic deploys (CI/CD)
+
+A deploy pulls the new code and rebuilds the Docker containers on the box that
+already exists. It never creates or changes the EC2 machine itself.
+
+`.github/workflows/ci.yml` has two jobs:
+
+- **`test`** runs on every pull request and every push to `main`: the backend
+  suite on a throwaway Postgres, a check that no database test was skipped
+  (`backend/scripts/check_skips.py`), then frontend tests, lint and build.
+- **`deploy`** runs after `test` passes, only on a push to `main`, and only when
+  the repository variable `DEPLOY_ENABLED` is `true`. Until then it shows as
+  skipped and the run stays green.
+
+How a deploy reaches the box: GitHub gives the job a short-lived OIDC token. The
+AWS CLI trades it for an IAM role that may only send SSM Run Command to this one
+instance (`scripts/ci-deploy.sh`). No SSH, no AWS keys stored in GitHub. On the
+box, as root, the command takes a lock (one deploy at a time), runs `git fetch`
+and `git merge --ff-only <tested commit>` as the clone's owner, then runs
+`scripts/deploy.sh`:
+
+1. check `HEAD` is the tested commit;
+2. `docker compose build` (a failed build changes nothing that is running);
+3. start `db` if it is down, without replacing it, and wait for it;
+4. apply `backend/schema.sql` (safe to re-run);
+5. `docker compose up -d`;
+6. health check: `GET http://127.0.0.1:8080/api/sessions/deploy-healthcheck`
+   must answer `404` (nginx, backend and a database query all worked).
+
+If a step fails, the job goes red with the box's output. Nothing rolls back. A
+failed build or schema step leaves the old containers serving. A failed step 5
+or 6 may leave new containers up but unhealthy. Fix it on `main`; the next
+deploy re-runs every step. A box whose `main` has local commits or changes
+fails at the merge and is left as it was.
+
+Deploy logs are public in the Actions tab if the repo is public. They hold no
+secrets: the scripts never print `backend/.env`, the environment, compose
+config or container logs.
+
+#### One-time setup (AWS console and GitHub settings)
+
+1. **SSM on the box.** Give the instance an IAM instance profile with the
+   AWS managed policy `AmazonSSMManagedInstanceCore`. Amazon Linux 2023 already
+   runs the SSM agent. Check that the instance shows as online in Systems
+   Manager → Fleet Manager.
+2. **The clone on the box.** Note its full path (for example
+   `/home/ec2-user/phonetic-chess`). As its owner, `git fetch origin main` must
+   work with no password prompt, and `git status` must be clean on `main`.
+   Check `docker compose version` (v2) and `flock --version` work.
+3. **OIDC provider.** IAM → Identity providers → Add provider → OpenID Connect.
+   Provider URL `https://token.actions.githubusercontent.com`, audience
+   `sts.amazonaws.com`.
+4. **Deploy role.** IAM → Roles → Create role → Web identity, that provider.
+   Trust policy (put in your account id):
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": {"Federated": "arn:aws:iam::ACCOUNT_ID:oidc-provider/token.actions.githubusercontent.com"},
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": {"StringEquals": {
+         "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+         "token.actions.githubusercontent.com:sub": "repo:yoman321/phonetic-chess:ref:refs/heads/main"
+       }}
+     }]
+   }
+   ```
+
+   So only a run on `main` of this repo can take the role. (Repos created after
+   15 July 2026, or opted in, use a `sub` with ids, like
+   `repo:owner@123/repo@456:ref:refs/heads/main`. This repo is older; if the
+   first deploy fails with "not authorized to perform
+   sts:AssumeRoleWithWebIdentity", check the `sub` in GitHub's OIDC docs.)
+5. **Role permissions.** Add this inline policy (region, account, instance id):
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": "ssm:SendCommand",
+         "Resource": [
+           "arn:aws:ec2:REGION:ACCOUNT_ID:instance/INSTANCE_ID",
+           "arn:aws:ssm:REGION::document/AWS-RunShellScript"
+         ]
+       },
+       {
+         "Effect": "Allow",
+         "Action": "ssm:GetCommandInvocation",
+         "Resource": "*"
+       }
+     ]
+   }
+   ```
+
+   `GetCommandInvocation` only reads a command's result. Check both actions'
+   resource types in AWS's Service Authorization Reference for Systems Manager
+   if the console warns.
+6. **Repository variables.** GitHub → Settings → Secrets and variables →
+   Actions → Variables (variables, not secrets; none of these is secret):
+   `AWS_ROLE_ARN` (the role's ARN), `AWS_REGION`, `EC2_INSTANCE_ID`,
+   `DEPLOY_DIR` (the clone's path from step 2). Add `DEPLOY_ENABLED` = `true`
+   last.
+7. **Protect `main`.** Settings → Branches (or Rules): require a pull request
+   and the `test` check before merging to `main`. Every push to `main` deploys.
+
+The next push to `main` deploys. To see it, open the run in the Actions tab;
+the `deploy` job prints the box's output when it ends.
+
 ## Cost & Abuse Protection
 
 Roughly **~$14/mo** (EC2 `t4g.small` + 20 GB gp3 + attached Elastic IP), plus the

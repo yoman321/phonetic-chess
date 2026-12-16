@@ -38,7 +38,12 @@ backend/scripts/testdb.sh down
 
 # build
 (cd frontend && npm run build)
+
+# skip check: with the test database up, fails if any test but the live-provider one was skipped
+(cd backend && .venv/bin/pytest -q -rs --junitxml="${TMPDIR:-/tmp}/pytest.xml" && .venv/bin/python scripts/check_skips.py "${TMPDIR:-/tmp}/pytest.xml")
 ```
+
+CI: `.github/workflows/ci.yml` runs the Verify commands plus the skip check on every pull request and every push to `main` (job `test`). Job `deploy` then rebuilds Docker on the EC2 box, but only on a push to `main` and only when the repository variable `DEPLOY_ENABLED` is `true`. `README.md`, Production Deployment, explains it and has the AWS setup steps.
 
 Dev server and database (allowed without asking):
 
@@ -74,7 +79,7 @@ Check that the database tests ran, not skipped: `-rs` lists every skip with its 
 
 - Test database: `phonetic_chess` on **127.0.0.1:55432**, started by `backend/scripts/testdb.sh`. Throwaway. Use it freely. `backend/tests/conftest.py` forces `DATABASE_URL` to it (or to `TEST_DATABASE_URL`), so the suite never reaches another database.
 - Compose `db` service, volume `db_data`: the user's local game data. Ask before reading it. Never point tests at it.
-- Production: the database on the EC2 host behind https://phoneticchess.duckdns.org. Never touch it.
+- Production: the database on the EC2 host behind https://phoneticchess.duckdns.org. Agents never touch it. The `deploy` CI job does, on a push to `main`, once the user sets `DEPLOY_ENABLED`: it re-runs `backend/schema.sql` there (approved by the user, 2026-12-16, `plans/ci-cd.md`).
 
 There is no migration runner. A schema change goes in `backend/schema.sql`, which must stay safe to re-run on a database that has data. See `README.md`, "Applying a schema change".
 
@@ -92,13 +97,14 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 
 - Backend: Python 3 (Docker image `python:3.12-slim`; local dev has run on 3.14). Flask + Flask-SocketIO, PostgreSQL 16 through psycopg 3, `python-chess` for rules, vendored Sunfish (`backend/vendor/sunfish.py`) for ranking and eval, the `openai` SDK pointed at Groq's OpenAI-compatible endpoint. Code is in `backend/`: `controller/` (HTTP and socket edges) → `controller_operations/` (logic) → `queries/` (SQL only).
 - Frontend: React 19 + Vite, `react-chessboard`, `chess.js`, `socket.io-client`, `react-router-dom`. Code is in `frontend/src/`, one folder per component under `modules/`.
-- Infra: Docker Compose (`db`, `backend`, `frontend`). In production a Caddy reverse proxy on the host fronts it with HTTPS. The backend runs gunicorn with one gevent-websocket worker.
+- Infra: Docker Compose (`db`, `backend`, `frontend`). In production a Caddy reverse proxy on the host fronts it with HTTPS. The backend runs gunicorn with one gevent-websocket worker. CI/CD is GitHub Actions (`.github/workflows/ci.yml`); a deploy reaches the box by AWS SSM Run Command, with GitHub OIDC for AWS (`scripts/ci-deploy.sh` on the runner, `scripts/deploy.sh` on the box). It never changes the EC2 machine itself.
 - Dependencies: backend `backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (`pytest` only); the Docker image also installs `gunicorn`, `gevent` and `gevent-websocket` in `backend/Dockerfile`. Frontend `frontend/package.json`. Nothing else. Lockfiles: `backend/requirements.txt` is pinned (except `openai>=1.30,<2`); `frontend/package-lock.json`. Installed source: `backend/.venv/lib/python3.*/site-packages/` and `frontend/node_modules/`.
 - Paid calls:
   - Groq. Every AI move in a single-player game (`ai_turn`, started after a human move or by `POST /sessions/<sid>/ai-turn`), `POST /sessions/<sid>/say` and a cache miss on `POST /sessions/<sid>/moves/<ply>/explain` each call the LLM (`backend/controller_operations/llm.py`), billed per token, whenever `GROQ_API_KEY` is real. Tests use fakes and never reach it.
   - `LLM_LIVE=1` with `JUDGE_LIVE=1` runs `backend/tests/test_machine_readable_move_prompt_live.py` and the move-prompt benchmark: 60 Groq calls plus a paid judge CLI (`JUDGE_CLI`). Never set them without asking.
   - Settings that raise the bill: `LLM_MODEL`, `LLM_MAX_TOKENS` (default 400), `LLM_MAX_RETRIES` (default 3), `LLM_REASONING_EFFORT` (default `none`; thinking tokens bill as output).
-  - AWS: the EC2 host, its EBS volume and Elastic IP. Never touch them.
+  - AWS: the EC2 host, its EBS volume and Elastic IP. Never touch them. SSM Run Command and the OIDC role cost nothing.
+  - GitHub Actions minutes: free for a public repo; a private repo has a monthly free quota, then bills per minute. Each pull request and push to `main` runs the `test` job.
 
 ## Style
 
@@ -142,6 +148,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - In a single-player game the AI has one mood for the whole game, `ai_mood(sid)`, from the SHA-256 of the session id. It is never re-rolled per move and never derived from the `ai:` token or Python's `hash()`.
 - At most one AI move is played per AI ply: `ai_turn` re-checks the turn under the row lock. The AI's `ai:` token never leaves the server: never returned, logged or broadcast.
 - An idle game is refused, never deleted. `join_session` checks the idle deadline before it inserts the socket's connection row.
+- CI and deploy hold no secrets and no long-lived AWS keys. AWS access is an OIDC role that trusts only pushes to `main` of this repo and may only send SSM Run Command to the one instance. The deploy never reads, prints or changes `backend/.env`, never prints environment, compose config or container logs, and is off until `DEPLOY_ENABLED` is `true`. At most one deploy runs on the box at a time. Every action in the workflow is pinned to a full commit SHA.
 
 ## Models
 
