@@ -4,9 +4,9 @@ _Last updated: 2026-12-16 (ai-chat-voice, change 5)._
 
 ## Current work
 
-Feature `ai-chat-voice`, changes 4 and 5, in pull request #5 (https://github.com/yoman321/phonetic-chess/pull/5, `ai-chat-voice` → `main`). Plan: `plans/ai-chat-voice.md` (frozen, change 5).
+Feature `ai-chat-voice`, change 5, in pull request #6 (https://github.com/yoman321/phonetic-chess/pull/6, `ai-chat-voice` → `main`). Plan: `plans/ai-chat-voice.md` (frozen, change 5).
 
-Pull request #4 (https://github.com/yoman321/phonetic-chess/pull/4, `single-player-ai` → `main`) holds the already-reviewed #2 and #3 (verify passed on a clean worktree: 306 passed, 11 live-provider skips, frontend 20, lint and build exit 0). The stacked pull requests had merged into each other, not into `main` (#2 into `chore/agent-kit`, #3 into `single-player-ai`). Merge #4 first; #5's diff is then changes 4 and 5 only. #3's description was edited by mistake, then restored.
+`main` now has everything before change 5: #4 (`single-player-ai`, the reviewed #2 and #3) and #5 (change 4) were merged into `main` on 2026-12-16. #5 merged while change 5 was being built, so change 5 went to a new pull request, #6. #3's and #5's descriptions were each edited by mistake after they merged, then restored.
 
 Change 4 (built, reviewed, pushed): the AI's line is stored in `moves.ai_line`, and each AI call gets `CHAT`, recent chat lines of the same game. Both invariant changes approved by the user ("Yes, approve both"). Deviations: G17a narrowed to `llm_calls` after the gates commit, to match the plan (commit 7f91c32; build review finding, disclosed in #5). Live check (session `live-mem-b025b3`, 8 calls, 0 retries): memory worked for recent lines; "what was I doing before this game?" got "hiking" instead of work, because that line was outside the 6-line window; reply 1 said "Taking the center."
 
@@ -22,14 +22,15 @@ Verify passed: backend 362 passed, 11 skips (all live-provider; G26 ran on Postg
 
 Docs updated: `docs/project.md` (CHAT invariant changed, `chat_summary` line added), `docs/architecture.md`, `BACKLOG.md` (local only, git-ignored: planted instructions can live in the notes).
 
+Build review of change 5: one low finding (a stale comment above `AI_CHAT_MAX_LINES`), applied; Verify re-run, same counts. Pushed; #6 opened.
+
 ## Next step
 
-Build review of change 5 (fresh `build-reviewer`), then push and update #5's body.
+The user reviews and merges #6. To try the notes in the browser, restart the backend first: the test database was rebuilt.
 
 ## Needs the user
 
-- **Blocking before deploy:** apply `backend/schema.sql` to the compose `db` and to production before #5 runs there. It adds `ai_line` and `chat_summary`. Without them, every AI turn after ply 1 fails, and an AI opening move whose reply has a line or notes fails at its insert after its paid Groq call (the next nudge pays again). Two-player games and human moves keep working.
+- **Blocking before deploy:** apply `backend/schema.sql` to the compose `db` and to production before `main` (with #5 and #6) runs there. It adds `ai_line` and `chat_summary`. Without them, every AI turn after ply 1 fails, and an AI opening move whose reply has a line or notes fails at its insert after its paid Groq call (the next nudge pays again). Two-player games and human moves keep working.
 - Reply length with notes is unmeasured. A reply cut off at `LLM_MAX_TOKENS` 400 is broken JSON: 3 paid attempts, then a silent fallback move. Raising the limit needs the user's OK.
 - Note quality is unmeasured. A live check runs only if the user asks.
-- Merge order: #4, then #5.
 - The test database was rebuilt; restart the backend before trying it in the browser.
