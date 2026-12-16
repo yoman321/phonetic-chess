@@ -69,8 +69,10 @@ docker_up_auto() {
     *) bad_port ;;
   esac
   host_port=${mapped#127.0.0.1:}
+  # At most 5 digits, so the range check below never sees a number too big
+  # for the shell, which would make `[` fail and skip bad_port.
   case "$host_port" in
-    "" | *[!0-9]*) bad_port ;;
+    "" | *[!0-9]* | ??????*) bad_port ;;
   esac
   if [ "$host_port" -lt 1 ] || [ "$host_port" -gt 65535 ]; then
     bad_port

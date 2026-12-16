@@ -84,8 +84,9 @@ def test_auto_gives_up_after_three_failed_runs(stubs):
 
 @pytest.mark.parametrize("port_out", [
     "", r"127.0.0.1:49153\n[::1]:49153", "0.0.0.0:49153", "127.0.0.1:0",
-    "127.0.0.1:70000", "127.0.0.1:4915a",
-], ids=["empty", "two-lines", "all-addresses", "zero", "too-big", "letters"])
+    "127.0.0.1:70000", "127.0.0.1:4915a", "127.0.0.1:" + "9" * 25,
+], ids=["empty", "two-lines", "all-addresses", "zero", "too-big", "letters",
+        "too-long"])
 def test_auto_rejects_any_port_answer_but_one_local_line(stubs, port_out):
     result = _up(stubs, TESTDB_PORT="auto", PORT_OUT=port_out)
     assert result.returncode == 1
