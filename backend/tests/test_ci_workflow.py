@@ -97,7 +97,7 @@ def test_expressions_only_map_repo_variables_into_env(text):
     exprs = [ln for ln in text.splitlines() if "${{" in ln]
     assert exprs, "deploy settings must come from repository variables"
     for ln in exprs:
-        assert re.match(r"^\s+[A-Z_]+: \$\{\{ vars\.[A-Z_]+ \}\}$", ln), ln
+        assert re.match(r"^\s+[A-Z0-9_]+: \$\{\{ vars\.[A-Z0-9_]+ \}\}$", ln), ln
 
 
 @pytest.mark.parametrize("needle", [
