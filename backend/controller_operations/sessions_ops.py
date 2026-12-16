@@ -4,6 +4,7 @@ Each function takes already-parsed inputs and returns the success
 payload. On any failure it raises ApiError; the controller's error
 handler turns that into the HTTP response.
 """
+import hashlib
 import json
 import random
 import time
@@ -403,8 +404,13 @@ AI_MOODS = ("aggressive", "bold", "cautious", "sad", "confident", "playful")
 
 
 def ai_mood(sid):
-    # stub for the ai-chat-voice gates
-    return None
+    """The AI's one mood for this game, so it reads as one person in chat.
+
+    From the session id: nothing to store, and the same after a restart or a
+    fallback move. SHA-256, not hash(), which is salted per process.
+    """
+    digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()
+    return AI_MOODS[int(digest, 16) % len(AI_MOODS)]
 
 
 def _ai_to_move(row, board, status):
@@ -464,7 +470,7 @@ def ai_turn(db, socketio, sid):
             prior_tone = ""
             heard = None
 
-        mood = random.choice(AI_MOODS)
+        mood = ai_mood(sid)
         socketio.emit(
             "thinking", {"on": True, "side": side, "status": "thinking"},
             to=room_name(sid),
