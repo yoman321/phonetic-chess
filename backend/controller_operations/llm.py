@@ -162,6 +162,7 @@ AI_CHAT_MAX_LINES = 6
 # The AI's own lines are already at most 140; the human's are cut to match,
 # so one long message cannot crowd out the rest.
 AI_CHAT_LINE_MAX_CHARS = 140
+AI_CHAT_SUMMARY_MAX_CHARS = 0  # stub for the ai-chat-voice gates
 
 
 def build_move_prompt(
@@ -188,6 +189,7 @@ def build_move_prompt(
 def build_ai_move_prompt(
     mood, fen, candidates, prior_tone_summary="", last_move=None,
     heard=None, chat=None,
+    prior_chat_summary=None,  # stub for the ai-chat-voice gates
 ):
     """Return the system and user messages for an AI move and its chat line.
 
@@ -407,7 +409,9 @@ def pick_move_with_llm(
 
 def pick_ai_move_with_llm(
     mood, fen, candidates, prior_tone_summary="", last_move=None,
-    heard=None, chat=None, valid_ucis=None, on_retry=None, log=None,
+    heard=None, chat=None,
+    prior_chat_summary=None,  # stub for the ai-chat-voice gates
+    valid_ucis=None, on_retry=None, log=None,
     normalize=None,
     _client_override=None, _sleeper=None,
 ):
@@ -426,7 +430,7 @@ def pick_ai_move_with_llm(
         normalize=normalize, say_key="say", client=_client_override,
         sleeper=_sleeper,
     )
-    return uci, tone_summary, _clean_say(raw_say)
+    return uci, tone_summary, _clean_say(raw_say), None  # stub for the ai-chat-voice gates
 
 
 def explain_move_with_llm(text, fen, prior_tone, uci, san):

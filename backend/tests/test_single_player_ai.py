@@ -115,7 +115,7 @@ def _human_path_spy(monkeypatch):
     return calls
 
 
-def _recording_ai_llm(monkeypatch, answer=("e7e5", "a tone", "a line")):
+def _recording_ai_llm(monkeypatch, answer=("e7e5", "a tone", "a line", None)):
     calls = []
 
     def _fake(*args, **kwargs):

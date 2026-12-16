@@ -512,7 +512,8 @@ def ai_turn(db, socketio, sid):
                 sid, board.ply() + 1, row["fen"], mood, candidates, prior_tone
             )
             try:
-                chosen_uci, tone_summary, say = pick_ai_move_with_llm(
+                # stub for the ai-chat-voice gates: the fourth value is dropped.
+                chosen_uci, tone_summary, say, _notes = pick_ai_move_with_llm(
                     mood, row["fen"], candidates, prior_tone, last_move,
                     heard=heard,
                     chat=chat,

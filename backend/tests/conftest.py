@@ -97,10 +97,12 @@ def fake_session_row(**overrides):
 class FakeCursor:
     """Answers the query shapes sessions_ops reaches through queries/."""
 
-    def __init__(self, session_row, last_move_row=None, fail_on=None, chat_rows=()):
+    def __init__(self, session_row, last_move_row=None, fail_on=None, chat_rows=(),
+                 stored_summary=None):
         self.session_row = session_row
         self.last_move_row = last_move_row
         self.chat_rows = chat_rows  # newest first, as select_chat_before returns
+        self.stored_summary = stored_summary  # the latest AI chat notes, or None
         self.fail_on = fail_on      # substring; execute() raises when it matches
         self.executed = []
         self._result = None
@@ -124,6 +126,11 @@ class FakeCursor:
             self._result = {"idle": False}
         elif collapsed.startswith("SELECT") and "FROM sessions" in collapsed:
             self._result = self.session_row
+        elif (collapsed.startswith("SELECT") and "FROM moves" in collapsed
+              and "chat_summary" in collapsed):
+            # The latest stored chat notes: one row, or none.
+            self._result = (None if self.stored_summary is None
+                            else {"chat_summary": self.stored_summary})
         elif (collapsed.startswith("SELECT") and "FROM moves" in collapsed
               and "ai_line" in collapsed):
             # The chat window: a fetchall query, so it answers in rows.
@@ -201,7 +208,7 @@ def no_llm(monkeypatch):
 
     def _ai_spy(*args, **kwargs):
         calls.append((args, kwargs))
-        return ("e2e4", "tone", None)
+        return ("e2e4", "tone", None, None)
 
     monkeypatch.setattr(sessions_ops, "pick_move_with_llm", _spy)
     monkeypatch.setattr(sessions_ops, "pick_ai_move_with_llm", _ai_spy)
