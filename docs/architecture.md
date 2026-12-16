@@ -272,8 +272,11 @@ also nudges through `POST /sessions/<sid>/ai-turn` after its `join_session` ack,
 which plays the AI's opening move when the human is black and recovers a turn a
 restart lost. `ai_turn` takes the same `FOR NO KEY UPDATE` row lock as
 `say_move` and re-checks it is the AI's turn under it, so at most one AI move is
-played per ply. It picks a random mood from `AI_MOODS`, the six words the move
-prompt knows, and calls `pick_ai_move_with_llm` with it as the message. That
+played per ply. It uses the game's one mood, `ai_mood(sid)`: a word from
+`AI_MOODS`, the six words the move prompt knows, chosen by the SHA-256 of the
+session id. It is the same on every AI move, after a restart and after a
+fallback move, and is never stored on the game. (This replaces A1 of
+`plans/single-player-ai.md`, a new mood each move.) It calls `pick_ai_move_with_llm` with it as the message. That
 is the same validation and retry loop as a human's phrase, with its own prompt
 (`build_ai_move_prompt`): the answer adds a `say` field, one casual line to the
 opponent in that mood. The prompt's `HEARD` field carries the human's own typed

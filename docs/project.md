@@ -137,6 +137,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - The backend runs one gunicorn worker. Flask-SocketIO has no message queue, so a second worker would split rooms.
 - An AI chat line comes from the AI's one move call, is at most 140 characters, and never causes a retry or an extra call.
 - The AI hears only the human's own typed text from the move just before its ply, as the JSON string `HEARD`, at most 280 characters. Never an AI row, never an analysis table.
+- In a single-player game the AI has one mood for the whole game, `ai_mood(sid)`, from the SHA-256 of the session id. It is never re-rolled per move and never derived from the `ai:` token or Python's `hash()`.
 - At most one AI move is played per AI ply: `ai_turn` re-checks the turn under the row lock. The AI's `ai:` token never leaves the server: never returned, logged or broadcast.
 - An idle game is refused, never deleted. `join_session` checks the idle deadline before it inserts the socket's connection row.
 
