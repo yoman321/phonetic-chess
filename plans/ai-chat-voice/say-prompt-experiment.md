@@ -10,7 +10,13 @@ Setup: real Groq (free tier, user-approved), `build_ai_move_prompt` at `AFTER_E4
 | `qwen/qwen3.8-27b`, clearer SAY clause | 11/12 | 6/6 |
 | `openai/gpt-oss-120b` (largest available), current prompt, reasoning_effort low | 7/12 | 2/6 |
 
-Lines that ask how the opponent is ("how are you", "how's it going", "you good?", "You?"): current prompt 0/18; clearer prompt 12/18.
+Lines that ask how the opponent is ("how are you", "how's it going", "what's up", "you good?", "You?", "You okay?", "How about you?"), counted by hand from the printed lines, split by arm:
+
+| Arm | "hi" | "hey, how are you?" | Total |
+|---|---|---|---|
+| qwen, current prompt | 0/12 | 0/6 | 0/18 |
+| qwen, clearer prompt | 7/12 | 5/6 | 12/18 |
+| gpt-oss-120b, current prompt | 2/12 | 1/6 | 3/18 |
 
 Conclusion: the prompt, not model size. The current SAY clause says "in MSG's mood" and the OUT schema says `"say":"<one casual line>"`, so the mood wins over the reply. The largest model available on this key does better with the old prompt but worse than the current model with the clearer one.
 
