@@ -22,7 +22,7 @@ Not checked yet for change 1: whether real Groq answers "hi" with a greeting. Fa
 
 ## Next step
 
-Build review of change 1, push, update pull request #3's body. Then restart the app (test database, backend with the real key, `npm run dev`) so the user can try "hi" live.
+Build review of change 1 had no findings; pushed and pull request #3 updated. The user tries "hi" live on the test database (backend with the real key, `npm run dev`), then reviews #3.
 
 ## Needs the user
 
