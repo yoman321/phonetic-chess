@@ -28,8 +28,18 @@ Checked: no test file changed after gate commit 597ee2c; the only moved existing
 
 Checked and clean: no other test file changed after ecd23ff; `ai_line` is named in the INSERT only when not None, and the fallback and mood-only paths never name it; `select_chat_before` filters by parity and `ai_line`, scoped to the session, with no analysis table; `_ai_chat` uses the same parity rule as `heard`; `CHAT` enters only through `json.dumps`, capped at 6 lines of 140 characters; the human prompt, model, `LLM_MAX_TOKENS` and retries are unchanged; no new call and no new log line; the `ai:` token is not used; `schema.sql` only adds a nullable column with `IF NOT EXISTS`; `docs/project.md`, `docs/architecture.md` and `README.md` carry the approved invariant wording.
 
+## Change 5
+
+1. **Low** - `backend/controller_operations/llm.py:158-161`. The comment above `AI_CHAT_MAX_LINES` still says "three exchanges is enough ... (~330 input tokens at most)". The window is now 5 lines and the older chat lives in `CHAT_SUMMARY`, so the comment is wrong about both. Smallest fix: reword to "five lines, then the notes carry the rest" and drop or recompute the token figure.
+
+Checked and clean: no test file changed after gates commit a7d4575; the moved tests were in the gates commit; `chat_summary` is named in the INSERT only when not None, and the fallback, human, drag and two-player inserts never name it; `select_latest_chat_summary` is scoped to the session, to AI parity and to `ply <` the AI's ply, and reads `moves` only; the notes enter the prompt only through `json.dumps`, cut to 400 on read and on write; the system line and OUT schema match the plan byte for byte; missing notes give NULL with no retry and no extra call; model, `LLM_MAX_TOKENS` and retries are unchanged; no new log line, and the notes are in no API field, payload or `llm_calls` param; `schema.sql` only adds a nullable column with `IF NOT EXISTS`; `docs/project.md` carries the approved lines; `docs/architecture.md` and `BACKLOG.md` are updated.
+
 ## Decisions
 
 ### Change 4
 
 1. **Applied** (the reviewer's smallest fix). G17a stays on `llm_calls` only, the scope the plan names (Gates, G17(a): "`HI_BACK` is in no `llm_calls` param, and no `llm_calls` SQL names `ai_line`"). The gate as first written also matched `llm_call_attempts`, whose `raw_content` keeps the reply verbatim by an earlier gate (G1: `attempts[0][1][6] == reply`). The two could not both pass, so the first version was a typo against the plan, not a check the plan asked for. Not edited again. The pull request names the edit, the reason and the diff (commit 7f91c32).
+
+### Change 5
+
+1. **Applied.** The comment above `AI_CHAT_MAX_LINES` now says five lines word for word, with older chat in the notes (`CHAT_SUMMARY`), and recomputes the bound: 5 lines at 140 characters, about 280 input tokens (was about 330 for 6). Comment only; Verify re-run.

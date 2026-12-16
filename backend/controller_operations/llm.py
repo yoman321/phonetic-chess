@@ -156,8 +156,8 @@ AI_SAY_MAX_CHARS = 140
 # The human's text has no length cap of its own; this bounds what one pasted
 # wall of text can add to the AI's call (~70 input tokens).
 AI_HEARD_MAX_CHARS = 280
-# The AI's memory of the chat: three exchanges is enough to stay consistent
-# and not re-ask, and bounds the cost (~330 input tokens at most).
+# The AI's recent chat: five lines word for word; older chat lives in its
+# notes (CHAT_SUMMARY). Bounds the cost (~280 input tokens at most).
 AI_CHAT_MAX_LINES = 5
 # The AI's own lines are already at most 140; the human's are cut to match,
 # so one long message cannot crowd out the rest.
