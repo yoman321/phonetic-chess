@@ -8,7 +8,7 @@ _Status: frozen 2026-12-16._ Offered to the user, 2026-12-16: "Fix the random po
 2. Two deploy-setup failures the user hit are not written down (OIDC trust policy, old buildx). The next person loses the same time.
 3. README's one-time setup does not say the box needs buildx 0.17+, so `docker compose build` fails on a fresh box.
 
-**Done when:** in CI, `testdb.sh up` has Docker pick a free 127.0.0.1 port and the backend tests reach it through `TEST_DATABASE_URL`; with no opt-in, `testdb.sh` binds 127.0.0.1:55432 as before; G1-G2 seen failing, then pass; R1-R4 pass; the doc notes below are in; Verify passes; the PR's CI run is green.
+**Done when:** in CI, `testdb.sh up` has Docker pick a free 127.0.0.1 port and the backend tests reach it through `TEST_DATABASE_URL`; with no opt-in, `testdb.sh` binds 127.0.0.1:55432 as before; G1-G2 seen failing, then pass; R1-R5 pass; the doc notes below are in; Verify passes; the PR's CI run is green.
 
 ## Design
 
@@ -63,15 +63,16 @@ Fast tier. Run under `sh` (dash on CI) with `tests/stub_bin.StubBin`; the real `
 - (d) `DOCKER_VERSION_RC=1`, with stubs `initdb pg_ctl psql createdb pg_isready` all installed → exit 1, stderr has `TESTDB_PORT=auto needs Docker`; none of the five logged.
 - (e) `TESTDB_PORT` each of `55433`, `Auto`, `auto ` → exit 2, 0 logged calls, stderr has `TESTDB_PORT must be empty or auto`.
 
-**G2 `test_ci_workflow.py`, new tests:** the test job has the stripped line `run: TESTDB_PORT=auto backend/scripts/testdb.sh up >> "$GITHUB_ENV"`; file count of `testdb.sh up` is 1; that line comes before the `pytest -q -rs --junitxml` line; file counts 0 of `55432` and `TEST_DATABASE_URL`.
+**G2 `test_ci_workflow.py`, new tests:** the test job has the stripped line `run: TESTDB_PORT=auto backend/scripts/testdb.sh up >> "$GITHUB_ENV"`; file count of `testdb.sh up` is 1; that line comes before the `pytest -q -rs --junitxml` line. (File counts 0 of `55432` and `TEST_DATABASE_URL` moved to R5: amendment 7.)
 
 No existing gate moves; ci-cd G1's `testdb.sh up` needle and `${{` rule hold as written.
 
-**Regression checks** (same file; they pass before the work, so they are not gates; they must still pass):
+**Regression checks** (R1-R4 in `test_testdb_script.py`, R5 in `test_ci_workflow.py`; they pass before the work, so they are not gates; they must still pass):
 - R1 `up`, `TESTDB_PORT` unset and `""`: exit 0, stdout empty, log equals G1(a)'s first five lines with `RUN(127.0.0.1:55432:5432)`, 1 run, 0 port.
 - R2 `up`, unset, `DOCKER_VERSION_RC=1`, `TMPDIR=<tmp>`, stubs `initdb pg_ctl createdb pg_isready`, `psql` printing `1`: the `pg_ctl` line equals `pg_ctl -D <tmp>/pc-test-db -o -p 55432 -k <tmp>/pc-test-db -c listen_addresses=127.0.0.1 -l <tmp>/pc-test-db/server.log -w start`.
 - R3 `down`, `TESTDB_PORT` unset, `auto` and `55433`: exit 0, stdout empty, log `docker version`, `docker rm -f pc-test-db`.
 - R4 `up`, `TESTDB_PORT=auto`, `FAIL_MATCH` = the `docker build` line: exit ≠ 0, stdout empty, no `run` logged. (Passes today too, so a regression check, not a gate.)
+- R5 `test_ci_workflow.py`: file counts 0 of `55432` and `TEST_DATABASE_URL` (amendment 7).
 
 Docs: checked by review, not gated.
 
@@ -90,7 +91,7 @@ A CI `down` step; a numeric `TESTDB_PORT`; auto mode for `initdb`; changes to `c
 ## Order of work
 
 1. Checks: done, recorded in Design.
-2. G1, G2, R1-R4 alone. See G1 and G2 fail for missing behavior (argv still `55432`, no stdout line, exit 0 on a bad value, no workflow line); R1-R4 pass. Commit.
+2. G1, G2, R1-R5 alone. See G1 and G2 fail for missing behavior (argv still `55432`, no stdout line, exit 0 on a bad value, no workflow line); R1-R5 pass. Commit.
 3. `testdb.sh`. 4. `ci.yml`. 5. Docs.
 6. Verify; push `ci-free-port`; open the PR; confirm its CI run is green and logs `testdb.sh: test database on 127.0.0.1:<n>`.
 
@@ -113,3 +114,14 @@ A CI `down` step; a numeric `TESTDB_PORT`; auto mode for `initdb`; changes to `c
 6. Applied: each `docker run` is an `if`/`||` condition.
 
 Main-session checks (port syntax, `docker port`, `$GITHUB_ENV`, buildx assets) recorded in Design.
+
+### Build-time amendment, 2026-12-16
+
+7. G2's "file counts 0 of `55432` and `TEST_DATABASE_URL`" passes before the work (today's `ci.yml` names neither), so it is not a gate. Moved to regression check R5; the rest of G2 is unchanged and fails today. Graded by a fresh `plan-grader` (below).
+
+   Amendment review:
+   - No finding on the move itself. It follows AGENTS.md "Tests first": a check that passes before the work is not a gate. The assertion is unchanged and still runs in `test-full`, so nothing is weaker in what is checked.
+   - G2 still fails before the work: `ci.yml` today has the bare `testdb.sh up` line, so `CI_TESTDB_LINE in test_job` is False (the first assert fails, for missing behavior, not a typo or import). The `count == 1` and order asserts also hold only once the line exists.
+   - **low** - "Done when" says "R1-R4 pass" and Order of work step 2 says "G1, G2, R1-R4". R5 is in neither. Fix: change both to R1-R5.
+   - **low** - The Regression checks intro says "same file", but R5 lives in `test_ci_workflow.py` and R1-R4 in `test_testdb_script.py`. Fix: write "R1-R4 same file; R5 in `test_ci_workflow.py`".
+   - Decided: both lows applied (R1-R5 in Done when and Order of work; the Regression checks intro names both files).
