@@ -18,7 +18,14 @@ Done: plan, grade (1 medium, 5 low), decisions (all applied), gates (15 new test
 
 Verify passed: backend 295 passed, 11 skips (all live-provider); frontend 20 passed; lint and build clean. Typecheck and backend lint do not exist (`docs/project.md`).
 
-Not checked: the real Groq voice. Fakes cover the code paths, not how the lines read. That needs a paid run.
+Live check, 2026-12-15, real Groq key, test database, through the HTTP API (user approved: "Yes, try it live"). Human white, 3 moves and 2 typed phrases; the AI mated in 5 (Qxf2#). All 5 AI moves went through Groq on the first try, 0 fallbacks, 0 `ai:` in the log, 39-66 completion tokens each. The 5 lines:
+- confident: "Right back at you with the same energy."
+- bold: "You want to play it wild? Then I will too."
+- aggressive: "Let's not play this safe, I want a fight."
+- playful: "Who said we have to play it safe, right?"
+- bold: "Sorry, no time for games. Here comes the check."
+
+The human's two `say` calls had no `say` field, as designed. Lines were read from `llm_call_attempts.raw_content` through `_clean_say`, not from the browser bubble.
 
 ## Next step
 
@@ -27,5 +34,4 @@ The user reviews the pull request (base `single-player-ai`). Build review had no
 ## Needs the user
 
 - Pull requests for `chore/agent-kit` (#1) and `single-player-ai` are still open. Merge order: #1, then `single-player-ai`, then this one.
-- A live check with a real Groq key, to hear how the AI actually talks. A few paid calls.
 - Known gap (A3 in the plan): the bubble shows the line, but "?" explains the mood word.
