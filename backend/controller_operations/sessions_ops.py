@@ -445,16 +445,21 @@ def ai_turn(db, socketio, sid):
             return
         all_legal_ucis = {m.uci() for m in board.legal_moves}
 
+        side = ai_color(row)
         prior_row = moves_q.select_last_move(cur, sid)
         if prior_row:
             last_move = (prior_row["uci"], prior_row["san"])
             prior_tone = prior_row["tone_summary"] or ""
+            # Only the human's own typed words: an AI row holds a mood, and
+            # odd plies are white's. A drag move stores NULL.
+            humans_row = (prior_row["ply"] % 2 == 1) == (side == "black")
+            heard = prior_row["player_text"] if humans_row else None
         else:
             last_move = None
             prior_tone = ""
+            heard = None
 
         mood = random.choice(AI_MOODS)
-        side = ai_color(row)
         socketio.emit(
             "thinking", {"on": True, "side": side, "status": "thinking"},
             to=room_name(sid),
@@ -475,6 +480,7 @@ def ai_turn(db, socketio, sid):
             try:
                 chosen_uci, tone_summary, say = pick_ai_move_with_llm(
                     mood, row["fen"], candidates, prior_tone, last_move,
+                    heard=heard,
                     valid_ucis=all_legal_ucis,
                     on_retry=_on_llm_retry,
                     log=call_log,
