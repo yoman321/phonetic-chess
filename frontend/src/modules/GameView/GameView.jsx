@@ -6,7 +6,13 @@ import Chatbox from "../Chatbox/Chatbox";
 import EvalBar from "../EvalBar/EvalBar";
 import FatalError from "../FatalError/FatalError";
 import GameEndedModal from "./GameEndedModal";
-import { getSession, joinSession, postMove, postSay } from "../../api";
+import {
+  getSession,
+  joinSession,
+  postMove,
+  postSay,
+  requestAiTurn,
+} from "../../api";
 import { getStoredToken, setStoredToken } from "../../storage";
 import { getSocket } from "../../socket";
 import "./GameView.css";
@@ -31,6 +37,7 @@ export default function GameView() {
   const [subscriptError, setSubscriptError] = useState(null);
   const [opponentJoined, setOpponentJoined] = useState(false);
   const [ended, setEnded] = useState(false);
+  const [aiColor, setAiColor] = useState(null);
 
   const hasConnectedRef = useRef(false);
   const moveSeqRef = useRef(0);
@@ -74,6 +81,8 @@ export default function GameView() {
         setStoredToken(sessionId, join.playerToken);
         setPlayerToken(join.playerToken);
         setColor(join.color);
+        // Same batch as color: the socket effect reads both on its first run.
+        setAiColor(s.ai_color ?? null);
         if (typeof join.opponentJoined === "boolean") {
           setOpponentJoined(join.opponentJoined);
         }
@@ -81,6 +90,11 @@ export default function GameView() {
         let introText;
         if (s.status !== "active") {
           introText = `You're ${join.color}. Game ${s.status.replace("_", " ")}.`;
+        } else if (s.ai_color) {
+          introText =
+            join.color === "white"
+              ? "You're white. Play your first move against the AI."
+              : "You're black. The AI plays white and moves first.";
         } else if (join.color === "white") {
           introText = join.opponentJoined
             ? `You're ${join.color}. Play your first move.`
@@ -112,6 +126,27 @@ export default function GameView() {
     const socket = getSocket();
 
     const onConnect = () => {
+      if (aiColor) {
+        // Wait for the server to put this socket in the room, then catch up
+        // and nudge the AI: its move is broadcast, and a socket not yet in the
+        // room would miss it. Covers the AI's opening move and a turn lost to
+        // a server restart.
+        socket.emit("join_session", { sessionId }, (admitted) => {
+          if (!admitted) return;
+          const seq = moveSeqRef.current;
+          getSession(sessionId)
+            .then((s) => {
+              if (!s || seq !== moveSeqRef.current) return;
+              applySessionState(s);
+            })
+            .catch(() => {})
+            .finally(() => {
+              requestAiTurn(sessionId, playerToken).catch(() => {});
+            });
+        });
+        hasConnectedRef.current = true;
+        return;
+      }
       socket.emit("join_session", { sessionId });
       if (hasConnectedRef.current) {
         // reconnect: catch up on moves played while we were gone
@@ -193,7 +228,7 @@ export default function GameView() {
       hasConnectedRef.current = false; // no spurious resync on a remount
       socket.disconnect();
     };
-  }, [sessionId, color, game, applySessionState]);
+  }, [sessionId, color, aiColor, playerToken, game, applySessionState]);
 
   const turnLabel = position && game.turn() === "w" ? "White" : "Black";
 
@@ -385,6 +420,7 @@ export default function GameView() {
         <div className="header-right">
           <span className="session-tag">
             Session: <code>{sessionId}</code> · You: {color} · Turn: {turnLabel}
+            {aiColor && " · vs AI"}
           </span>
           <button onClick={() => navigate("/")} className="reset-btn">Leave</button>
         </div>

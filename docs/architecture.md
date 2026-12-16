@@ -114,6 +114,9 @@ maintains. `tone_summary` is NULL for dragged moves. LLM moves also save
 `player_text`, `pre_move_fen`, and `prior_tone` in the move transaction.
 Nullable `intent` and `rationale` cache the on-demand explanation. Manual and
 old moves have NULL context; analysis data is never used to backfill it.
+Nullable `ai_line` holds an AI move's chat line (NULL with no line, on a
+fallback move, on human rows and on rows from before the column). An insert
+with no line never names the column.
 
 **llm_calls** — one row per committed LLM move, keyed by an
 identity `id`. It stores the session and target ply, request context, model and
@@ -157,11 +160,12 @@ All JSON. Errors are `{"error": "<code>", ...extra}` with the status carried on 
 
 | Route | Does | Notable failures |
 |---|---|---|
-| `POST /sessions` | Creates a game, assigns the creator a color and token | `bad_color` 400, `could_not_allocate_session_id` 500 after 5 id collisions |
-| `GET /sessions/<sid>` | Board summary + `evalCp` + `both_joined` + `ended` | `not_found` 404 |
+| `POST /sessions` | Creates a game, assigns the creator a color and token. `opponent: "ai"` gives the other seat to the AI; the response's `aiColor` names it | `bad_color` 400, `bad_opponent` 400, `could_not_allocate_session_id` 500 after 5 id collisions |
+| `GET /sessions/<sid>` | Board summary + `evalCp` + `both_joined` + `ended` + `ai_color` | `not_found` 404 |
 | `POST /sessions/<sid>/join` | Claims a free color, or re-identifies an existing token; returns `opponentJoined` | `session_full` 409, `game_ended` 410 |
 | `POST /sessions/<sid>/move` | Plays an explicit UCI | `game_ended` 410, `not_your_turn` 403, `illegal_move` 400, `game_over` 409, `waiting_for_opponent_join` 409 |
 | `POST /sessions/<sid>/say` | Tone phrase → LLM-chosen move | `game_ended` 410, `llm_unavailable` 502, `llm_bad_response` 502, `waiting_for_opponent_join` 409 |
+| `POST /sessions/<sid>/ai-turn` | The human's token → schedules the AI's move if it is the AI's turn; returns `{scheduled}` | `missing_token` 401, `not_found` 404, `game_ended` 410, `not_ai_game` 409, `not_a_player` 403 |
 | `POST /sessions/<sid>/moves/<ply>/explain` | Either player's token → stored or generated `intent` and `rationale` | `missing_token` 401, `not_a_player` 403, `not_found` 404, `explanation_unavailable` 409, `llm_unavailable` / `llm_bad_response` 502 |
 
 `ended` and `game_ended` are the idle deadline, not `status`: a game won by
@@ -179,13 +183,14 @@ Room name is `session:<sid>` (`helpers.py:17`).
   first; when the game is past it, the socket joins nothing, is recorded nowhere,
   and gets `game_ended` back. Otherwise it joins the room and inserts its
   `session_connections` row. The check must precede the insert, or the predicate
-  sees the joiner and no game is ever idle.
+  sees the joiner and no game is ever idle. Acks `true` when admitted and
+  `false` when refused; an AI game's client waits for `true` before nudging the AI.
 - **server → client** `game_ended` — `{sessionId}`, to the requesting socket only.
   A silent refusal would leave a reconnecting client in a room receiving no moves
   and given no reason.
 - **server → client** `move` — the full post-move payload: `fen`, `pgn`, `status`,
-  `ply`, `uci`, `san`, `evalCp`, plus (say-moves only) `text`, `tone_summary`,
-  `priorTone`. Explanations arrive only through the explanation route.
+  `ply`, `uci`, `san`, `evalCp`, plus (say-moves and AI LLM moves) `text`,
+  `tone_summary`, `priorTone`. An AI move's `text` is its chat line, or its mood when the model gave none. Explanations arrive only through the explanation route.
 - **server → client** `thinking` — `{on, side, status}` where status is `thinking`
   or `retrying`, driving the opponent's typing dots and the mover's own subscript.
   Emitted under a `finally`, so the `on:false` always arrives.
@@ -256,6 +261,47 @@ Same lock and ownership checks, then:
    connection and atomically write the call and its attempts. A logging failure
    is reported to the error logger but never changes the move result. Then emit
    the move. Indicator cleanup still runs on every move path.
+
+### AI move — `ai_turn` (single player)
+
+An AI game holds a server-side token starting with `ai:` in the AI's seat
+(`helpers.new_ai_token`), so both seats are full from creation and join, the move
+paths and explain need no AI branch. The token is never returned, logged or
+broadcast; `GET /sessions/<sid>` reports only `ai_color`.
+
+After `make_move` or `say_move` commits and broadcasts a human move in a live AI
+game, it starts `_ai_turn_task` with `socketio.start_background_task`. The client
+also nudges through `POST /sessions/<sid>/ai-turn` after its `join_session` ack,
+which plays the AI's opening move when the human is black and recovers a turn a
+restart lost. `ai_turn` takes the same `FOR NO KEY UPDATE` row lock as
+`say_move` and re-checks it is the AI's turn under it, so at most one AI move is
+played per ply. It uses the game's one mood, `ai_mood(sid)`: a word from
+`AI_MOODS`, the six words the move prompt knows, chosen by the SHA-256 of the
+session id. It is the same on every AI move, after a restart and after a
+fallback move, and is never stored on the game. (This replaces A1 of
+`plans/single-player-ai.md`, a new mood each move.) It calls `pick_ai_move_with_llm` with it as the message. That
+is the same validation and retry loop as a human's phrase, with its own prompt
+(`build_ai_move_prompt`): the answer adds a `say` field, a chat message to the
+opponent: it answers `HEARD` first and keeps the chat going (a greeting gets a
+greeting back and a question); the mood only colors its tone. The prompt's `HEARD` field carries the human's own typed
+words from the move just before the AI's ply (`moves.player_text`, read by
+`select_last_move`, cut to `AI_HEARD_MAX_CHARS`, 280), so the line answers them
+like a conversation ("hi" gets a greeting back). It is null after a drag move,
+for the AI's opening move, or if that row is not the human's. It is a JSON
+string, data, and does not pick the move: the mood does. The prompt's `CHAT`
+field is the AI's memory of the chat: up to `AI_CHAT_MAX_LINES` (6) earlier
+lines of the same game, oldest first, as `["you" | "them", text]`, each cut to
+`AI_CHAT_LINE_MAX_CHARS` (140). `select_chat_before` reads them from `moves`
+only, before `HEARD`'s row: a human row's typed `player_text` and an AI row's
+`ai_line`. AI rows with only a mood, and drag moves, take no slot. `_clean_say` collapses whitespace, strips wrapping quotes
+and caps it at `AI_SAY_MAX_CHARS` (140). The line is the move's `text`; with no
+usable line, the mood is. A missing line never retries. The line is stored in
+`moves.ai_line` (and verbatim in the attempt's `raw_content`), never in
+`llm_calls`; `player_text` stays the mood, so "?" explains the mood. A human's `say_move`
+keeps `pick_move_with_llm` and its prompt, which has no `say` field. If that
+call raises, the AI plays the first move of `rank_moves`, stored like a manual
+move (NULL explanation context, no call log). That is the AI-turns-only
+exception to the legal-move invariant in `docs/project.md`.
 
 ### On-demand explanation
 

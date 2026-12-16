@@ -13,13 +13,19 @@ export default function CreateGameModal({ onClose }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [opponent, setOpponent] = useState("human");
 
   const pickColor = async (color) => {
     setBusy(true);
     setError(null);
     try {
-      const s = await createSession(color);
+      const s = await createSession(color, opponent);
       setStoredToken(s.id, s.playerToken);
+      // Nobody to share a link with: go straight into the game.
+      if (opponent === "ai") {
+        navigate(`/sessionId/${s.id}`);
+        return;
+      }
       setSession(s);
     } catch (e) {
       setError(e.message);
@@ -47,6 +53,26 @@ export default function CreateGameModal({ onClose }) {
         {!session ? (
           <>
             <h2 className="modal-title">Create Game</h2>
+
+            <div className="opponent-choices">
+              <button
+                className={`menu-btn small${opponent === "human" ? " primary" : ""}`}
+                aria-pressed={opponent === "human"}
+                onClick={() => setOpponent("human")}
+                disabled={busy}
+              >
+                Play a friend
+              </button>
+              <button
+                className={`menu-btn small${opponent === "ai" ? " primary" : ""}`}
+                aria-pressed={opponent === "ai"}
+                onClick={() => setOpponent("ai")}
+                disabled={busy}
+              >
+                Play the AI
+              </button>
+            </div>
+
             <p className="modal-subtitle">Which color do you want to play?</p>
 
             <div className="color-choices">

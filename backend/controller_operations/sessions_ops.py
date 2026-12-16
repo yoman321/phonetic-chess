@@ -4,6 +4,7 @@ Each function takes already-parsed inputs and returns the success
 payload. On any failure it raises ApiError; the controller's error
 handler turns that into the HTTP response.
 """
+import hashlib
 import json
 import random
 import time
@@ -15,14 +16,23 @@ import psycopg
 from controller_operations.engine import evaluate, make_move_normalizer, rank_moves
 from controller_operations.errors import ApiError
 from controller_operations.helpers import (
+    AI_TOKEN_PREFIX,
     START_FEN,
+    ai_color,
     append_pgn,
+    new_ai_token,
     new_player_token,
     new_session_id,
     room_name,
     status_from_board,
 )
-from controller_operations.llm import CallLog, explain_move_with_llm, pick_move_with_llm
+from controller_operations.llm import (
+    AI_CHAT_MAX_LINES,
+    CallLog,
+    explain_move_with_llm,
+    pick_ai_move_with_llm,
+    pick_move_with_llm,
+)
 from controller_operations.presence import IDLE_TTL_SECONDS
 from error_logger import logger
 from queries import connections as connections_q
@@ -41,11 +51,11 @@ def _persist_call_log(db, call_log):
             llm_calls_q.insert_attempts(cur, call_id, call_log.attempt_rows)
     except Exception:
         logger.exception(
-            "say_move: could_not_persist_llm_call sid=%s", call_log.session_id
+            "persist_call_log: could_not_persist_llm_call sid=%s", call_log.session_id
         )
 
 
-def create_session(db, requested_color):
+def create_session(db, requested_color, opponent=None):
     if requested_color in (None, "random"):
         color = random.choice(("white", "black"))
     elif requested_color in ("white", "black"):
@@ -54,25 +64,43 @@ def create_session(db, requested_color):
         logger.error("create_session: bad_color requested=%r", requested_color)
         raise ApiError("bad_color", 400)
 
+    if opponent in (None, "human"):
+        other_token, ai_side = None, None
+    elif opponent == "ai":
+        # Both seats are full from the start, so join, the move paths and
+        # explain need no AI branch: nobody else can claim the AI's seat.
+        other_token = new_ai_token()
+        ai_side = "black" if color == "white" else "white"
+    else:
+        logger.error("create_session: bad_opponent requested=%r", opponent)
+        raise ApiError("bad_opponent", 400)
+
     token = new_player_token()
 
     with db() as pg, pg.cursor() as cur:
         for _ in range(5):
             sid = new_session_id()
             try:
-                row = sessions_q.insert_session(cur, sid, START_FEN, color, token)
+                row = sessions_q.insert_session(
+                    cur, sid, START_FEN, color, token, other_token
+                )
             except psycopg.errors.UniqueViolation:
                 continue
             # Nothing is scheduled: created_at defaults to NOW(), so a game
             # nobody opens passes its deadline on that alone.
-            return {**row, "color": color, "playerToken": token}
+            # No AI move here: the human is not in the room yet, so its
+            # broadcast would be lost. The client nudges once it has joined.
+            return {**row, "color": color, "playerToken": token,
+                    "aiColor": ai_side}
     logger.error("create_session: could_not_allocate_session_id after 5 attempts")
     raise ApiError("could_not_allocate_session_id", 500)
 
 
 def get_session(db, sid):
     with db() as pg, pg.cursor() as cur:
-        row = sessions_q.select_session_summary(cur, sid, IDLE_TTL_SECONDS)
+        row = sessions_q.select_session_summary(
+            cur, sid, IDLE_TTL_SECONDS, AI_TOKEN_PREFIX + "%"
+        )
     if not row:
         logger.error("get_session: not_found sid=%s", sid)
         raise ApiError("not_found", 404)
@@ -164,7 +192,7 @@ def make_move(db, socketio, sid, uci, token):
             raise ApiError("game_ended", 410)
         if row["status"] != "active":
             logger.error("make_move: game_over sid=%s status=%s", sid, row["status"])
-            raise ApiError("game_over", 409, status=row["status"])
+            raise ApiError("game_over", 409, game_status=row["status"])
         if not row["white_token"] or not row["black_token"]:
             logger.info("make_move: waiting_for_opponent_join sid=%s", sid)
             raise ApiError("waiting_for_opponent_join", 409)
@@ -208,6 +236,8 @@ def make_move(db, socketio, sid, uci, token):
         "evalCp": evaluate(board),
     }
     socketio.emit("move", payload, to=room_name(sid))
+    if _ai_to_move(row, board, new_status):
+        _schedule_ai_turn(db, socketio, sid)
     return payload
 
 
@@ -234,7 +264,7 @@ def say_move(db, socketio, sid, text, token):
             logger.error(
                 "say_move: game_over sid=%s status=%s", sid, row["status"]
             )
-            raise ApiError("game_over", 409, status=row["status"])
+            raise ApiError("game_over", 409, game_status=row["status"])
         if not row["white_token"] or not row["black_token"]:
             logger.info("say_move: waiting_for_opponent_join sid=%s", sid)
             raise ApiError("waiting_for_opponent_join", 409)
@@ -365,7 +395,215 @@ def say_move(db, socketio, sid, text, token):
         "evalCp": evaluate(board),
     }
     socketio.emit("move", payload, to=room_name(sid))
+    if _ai_to_move(row, board, new_status):
+        _schedule_ai_turn(db, socketio, sid)
     return payload
+
+
+# The six words in build_move_prompt's MAP line, so the model knows each one.
+AI_MOODS = ("aggressive", "bold", "cautious", "sad", "confident", "playful")
+
+
+def ai_mood(sid):
+    """The AI's one mood for this game, so it reads as one person in chat.
+
+    From the session id: nothing to store, and the same after a restart or a
+    fallback move. SHA-256, not hash(), which is salted per process.
+    """
+    digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()
+    return AI_MOODS[int(digest, 16) % len(AI_MOODS)]
+
+
+def _ai_to_move(row, board, status):
+    side = ai_color(row)
+    return (
+        side is not None
+        and status == "active"
+        and board.turn == (chess.WHITE if side == "white" else chess.BLACK)
+    )
+
+
+def _schedule_ai_turn(db, socketio, sid):
+    # After the caller's commit and broadcast, never inside its request: the
+    # AI's LLM call must not hold the human's request open.
+    socketio.start_background_task(_ai_turn_task, db, socketio, sid)
+
+
+def _ai_turn_task(db, socketio, sid):
+    # A background task has no caller to raise to. A turn lost here is
+    # scheduled again by the next nudge (a reconnect or a reload).
+    try:
+        ai_turn(db, socketio, sid)
+    except Exception:
+        logger.exception("ai_turn: failed sid=%s", sid)
+
+
+def _ai_chat(rows, side):
+    """Turn chat rows (newest first) into ("you" | "them", text), oldest first."""
+    chat = []
+    for r in reversed(rows):
+        # A human row gives its typed text. An AI row gives only its line:
+        # its player_text is the mood, not speech.
+        ai_row = (r["ply"] % 2 == 1) == (side == "white")
+        text = r["ai_line"] if ai_row else r["player_text"]
+        if text:
+            chat.append(("you" if ai_row else "them", text))
+    return chat
+
+
+def ai_turn(db, socketio, sid):
+    """Play the AI's move if, under the row lock, it is the AI's turn.
+
+    The lock is held across the LLM call, as in say_move, so a second task for
+    the same ply waits, then finds it is the human's turn and does nothing.
+    """
+    call_log = None
+    with db() as pg, pg.transaction(), pg.cursor() as cur:
+        row = sessions_q.select_state_for_update(cur, sid)
+        if not row or connections_q.is_idle(cur, sid, IDLE_TTL_SECONDS):
+            return
+        board = chess.Board(row["fen"])
+        if not _ai_to_move(row, board, row["status"]):
+            return
+        candidates = rank_moves(board)
+        if not candidates:
+            return
+        all_legal_ucis = {m.uci() for m in board.legal_moves}
+
+        side = ai_color(row)
+        prior_row = moves_q.select_last_move(cur, sid)
+        if prior_row:
+            last_move = (prior_row["uci"], prior_row["san"])
+            prior_tone = prior_row["tone_summary"] or ""
+            # Only the human's own typed words: an AI row holds a mood, and
+            # odd plies are white's. A drag move stores NULL.
+            humans_row = (prior_row["ply"] % 2 == 1) == (side == "black")
+            heard = prior_row["player_text"] if humans_row else None
+            # The chat before HEARD's row. AI black: the human plays odd plies.
+            chat = _ai_chat(
+                moves_q.select_chat_before(
+                    cur, sid, prior_row["ply"], 1 if side == "black" else 0,
+                    AI_CHAT_MAX_LINES,
+                ),
+                side,
+            )
+        else:
+            last_move = None
+            prior_tone = ""
+            heard = None
+            chat = []
+
+        mood = ai_mood(sid)
+        socketio.emit(
+            "thinking", {"on": True, "side": side, "status": "thinking"},
+            to=room_name(sid),
+        )
+        # Under a finally, as in say_move: exactly one `on:false`, whatever raises.
+        try:
+            def _on_llm_retry(attempt):
+                socketio.emit(
+                    "thinking",
+                    {"on": True, "side": side, "status": "retrying",
+                     "attempt": attempt},
+                    to=room_name(sid),
+                )
+
+            call_log = CallLog(
+                sid, board.ply() + 1, row["fen"], mood, candidates, prior_tone
+            )
+            try:
+                chosen_uci, tone_summary, say = pick_ai_move_with_llm(
+                    mood, row["fen"], candidates, prior_tone, last_move,
+                    heard=heard,
+                    chat=chat,
+                    valid_ucis=all_legal_ucis,
+                    on_retry=_on_llm_retry,
+                    log=call_log,
+                    normalize=make_move_normalizer(board),
+                )
+            except Exception:
+                # The AI-turns-only exception to the legal-move invariant
+                # (docs/project.md): no client waits on this turn, so a stuck
+                # board is worse than a quiet engine move. It keeps NULL
+                # explanation context and writes no call log.
+                logger.exception("ai_turn: llm_failed_fallback sid=%s", sid)
+                chosen_uci, tone_summary, mood, call_log, say = (
+                    candidates[0][0], None, None, None, None
+                )
+            if chosen_uci not in all_legal_ucis:
+                raise ValueError(f"ai_turn: not a legal move {chosen_uci!r}")
+
+            move = chess.Move.from_uci(chosen_uci)
+            san = board.san(move)
+            board.push(move)
+            ply = board.ply()
+            new_fen = board.fen()
+            new_pgn = append_pgn(row["pgn"], ply, san)
+            new_status = status_from_board(board)
+
+            sessions_q.update_after_move(cur, sid, new_fen, new_pgn, new_status)
+            if mood is None:
+                moves_q.insert_move(cur, sid, ply, chosen_uci, san)
+            else:
+                moves_q.insert_move(
+                    cur, sid, ply, chosen_uci, san, tone_summary or None,
+                    player_text=mood, pre_move_fen=row["fen"],
+                    prior_tone=prior_tone, ai_line=say,
+                )
+        finally:
+            socketio.emit(
+                "thinking", {"on": False, "side": side}, to=room_name(sid),
+            )
+    _persist_call_log(db, call_log)
+
+    payload = {
+        "fen": new_fen,
+        "pgn": new_pgn,
+        "status": new_status,
+        "ply": ply,
+        "uci": chosen_uci,
+        "san": san,
+        "evalCp": evaluate(board),
+    }
+    if mood is not None:
+        # The chat line is a side output; with none, the mood is still true
+        # data about this move. player_text above stays the mood: it is what
+        # picked the move, so the "?" card explains it.
+        payload.update(
+            {"text": say or mood, "tone_summary": tone_summary,
+             "priorTone": prior_tone or ""}
+        )
+    socketio.emit("move", payload, to=room_name(sid))
+
+
+def request_ai_turn(db, socketio, sid, token):
+    """The human asks the AI to move: the opening move when the human is
+    black, or a turn a restart lost. Unlocked, so it never waits behind an
+    AI turn in flight; the turn itself re-checks under the lock."""
+    if not token:
+        logger.error("request_ai_turn: missing_token sid=%s", sid)
+        raise ApiError("missing_token", 401)
+    with db() as pg, pg.cursor() as cur:
+        row = sessions_q.select_state(cur, sid)
+        if not row:
+            logger.error("request_ai_turn: not_found sid=%s", sid)
+            raise ApiError("not_found", 404)
+        if connections_q.is_idle(cur, sid, IDLE_TTL_SECONDS):
+            logger.error("request_ai_turn: game_ended sid=%s", sid)
+            raise ApiError("game_ended", 410)
+    side = ai_color(row)
+    if side is None:
+        logger.error("request_ai_turn: not_ai_game sid=%s", sid)
+        raise ApiError("not_ai_game", 409)
+    human_token = row["black_token"] if side == "white" else row["white_token"]
+    if token != human_token:
+        logger.error("request_ai_turn: not_a_player sid=%s", sid)
+        raise ApiError("not_a_player", 403)
+
+    scheduled = _ai_to_move(row, chess.Board(row["fen"]), row["status"])
+    if scheduled:
+        _schedule_ai_turn(db, socketio, sid)
+    return {"scheduled": scheduled}
 
 
 def explain_move(db, sid, ply, player_token):

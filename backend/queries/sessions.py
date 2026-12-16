@@ -1,37 +1,43 @@
 """SQL queries against the `sessions` table."""
 
 
-def insert_session(cur, sid, fen, color, token):
-    """Insert a new session, assigning the chosen color to the given token.
+def insert_session(cur, sid, fen, color, token, other_token=None):
+    """Insert a new session, assigning the chosen color to the given token and
+    the other colour to other_token (the AI's, or None for a human to claim).
 
     Returns the inserted row (id, fen, status, created_at).
     """
-    token_column = "white_token" if color == "white" else "black_token"
+    white, black = (token, other_token) if color == "white" else (other_token, token)
     cur.execute(
-        f"INSERT INTO sessions (id, fen, {token_column}) VALUES (%s, %s, %s) "
-        "RETURNING id, fen, status, created_at",
-        (sid, fen, token),
+        "INSERT INTO sessions (id, fen, white_token, black_token) "
+        "VALUES (%s, %s, %s, %s) RETURNING id, fen, status, created_at",
+        (sid, fen, white, black),
     )
     return cur.fetchone()
 
 
-def select_session_summary(cur, sid, ttl_seconds):
+def select_session_summary(cur, sid, ttl_seconds, ai_token_like):
     """Public session state. Returns whether both colours are claimed, never
     the token values — GET /sessions/:id is unauthenticated.
 
     `ended` is the idle deadline, computed here and never stored: nobody is
     connected and the room has been empty longer than ttl_seconds. It is not
     `status` — a game won by checkmate is over in a different sense.
+
+    `ai_color` names the colour whose token matches ai_token_like, so the AI
+    seat is visible without its token.
     """
     cur.execute(
         "SELECT s.id, s.fen, s.pgn, s.status, s.created_at, s.updated_at, "
         "(s.white_token IS NOT NULL AND s.black_token IS NOT NULL) AS both_joined, "
+        "CASE WHEN s.white_token LIKE %s THEN 'white' "
+        "     WHEN s.black_token LIKE %s THEN 'black' END AS ai_color, "
         "(NOT EXISTS ("
         "    SELECT 1 FROM session_connections c WHERE c.session_id = s.id"
         " ) AND COALESCE(s.last_disconnected_at, s.created_at) "
         "   < NOW() - make_interval(secs => %s)) AS ended "
         "FROM sessions s WHERE s.id = %s",
-        (ttl_seconds, sid),
+        (ai_token_like, ai_token_like, ttl_seconds, sid),
     )
     return cur.fetchone()
 
@@ -65,6 +71,17 @@ def set_black_token(cur, sid, token):
     cur.execute(
         "UPDATE sessions SET black_token = %s WHERE id = %s", (token, sid)
     )
+
+
+def select_state(cur, sid):
+    """Unlocked read of the same columns, for a caller that must not wait
+    behind an in-flight move."""
+    cur.execute(
+        "SELECT fen, pgn, status, white_token, black_token FROM sessions "
+        "WHERE id = %s",
+        (sid,),
+    )
+    return cur.fetchone()
 
 
 def select_state_for_update(cur, sid):

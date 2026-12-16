@@ -63,9 +63,19 @@ class FakeSocketIO:
 
     def __init__(self):
         self.emits = []
+        self.tasks = []
 
     def emit(self, event, payload=None, to=None, **_kwargs):
         self.emits.append((event, payload, to))
+
+    def start_background_task(self, target, *args, **kwargs):
+        """Records the task and does not run it: a test runs it on purpose."""
+        self.tasks.append((target, args, kwargs))
+
+    def run_tasks(self):
+        tasks, self.tasks = self.tasks, []
+        for target, args, kwargs in tasks:
+            target(*args, **kwargs)
 
     def events(self, name):
         return [payload for event, payload, _to in self.emits if event == name]
@@ -87,12 +97,14 @@ def fake_session_row(**overrides):
 class FakeCursor:
     """Answers the query shapes sessions_ops reaches through queries/."""
 
-    def __init__(self, session_row, last_move_row=None, fail_on=None):
+    def __init__(self, session_row, last_move_row=None, fail_on=None, chat_rows=()):
         self.session_row = session_row
         self.last_move_row = last_move_row
+        self.chat_rows = chat_rows  # newest first, as select_chat_before returns
         self.fail_on = fail_on      # substring; execute() raises when it matches
         self.executed = []
         self._result = None
+        self._rows = []
 
     def execute(self, sql, params=None):
         collapsed = " ".join(sql.split())
@@ -112,6 +124,11 @@ class FakeCursor:
             self._result = {"idle": False}
         elif collapsed.startswith("SELECT") and "FROM sessions" in collapsed:
             self._result = self.session_row
+        elif (collapsed.startswith("SELECT") and "FROM moves" in collapsed
+              and "ai_line" in collapsed):
+            # The chat window: a fetchall query, so it answers in rows.
+            self._result = None
+            self._rows = list(self.chat_rows)
         elif collapsed.startswith("SELECT") and "FROM moves" in collapsed:
             self._result = self.last_move_row
         else:
@@ -123,6 +140,10 @@ class FakeCursor:
 
     def fetchone(self):
         return self._result
+
+    def fetchall(self):
+        rows, self._rows = self._rows, []
+        return rows
 
     def __enter__(self):
         return self
@@ -178,7 +199,12 @@ def no_llm(monkeypatch):
         calls.append((args, kwargs))
         return ("e2e4", "tone")
 
+    def _ai_spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return ("e2e4", "tone", None)
+
     monkeypatch.setattr(sessions_ops, "pick_move_with_llm", _spy)
+    monkeypatch.setattr(sessions_ops, "pick_ai_move_with_llm", _ai_spy)
     return calls
 
 
