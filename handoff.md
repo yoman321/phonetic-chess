@@ -2,6 +2,8 @@
 
 _Updated 2026-12-16._
 
+> **Reminder: on or after 2026-12-23** (7 days after the user asked on 2026-12-16), build the `claude-haiku` plan: move the AI from Groq to Claude Haiku 5.5. Branch `claude-haiku`, plan `plans/claude-haiku.md` (frozen, approved). Ask the user before starting.
+
 ## Where things stand
 
 - `main` has everything up to PR #6 (the AI's chat memory: `moves.ai_line`, `moves.chat_summary`, `CHAT`, `CHAT_SUMMARY`). Run `backend/schema.sql` on each database before deploying it.
