@@ -102,3 +102,11 @@ Each gate must fail first for missing behavior: today there is no recreate line 
 3. Verify (`docs/project.md`). Backend change: say typecheck and backend lint did not run.
 4. README, `docs/architecture.md`, `BACKLOG.md` (remove one item, add the Out-of-scope note), `handoff.md`.
 5. Build review, PR. C1 goes in the PR body as the user's check after merge.
+
+## Review
+
+1. **Medium.** Gates, "Existing tests moved". `test_stops_at_the_first_failing_step` computes `HAPPY_ORDER[HAPPY_ORDER.index(failing) + 1:]`. With `STEP_RECREATE` added to `STEPS` and absent from `HAPPY_ORDER`, that raises `ValueError`, and the plan only says `HAPPY_ORDER_FIRST` is added. Fix: say that test indexes `HAPPY_ORDER_FIRST` (the no-old-file run it already makes).
+2. **Low.** Gates, R2. "The script contains `cmp -s`" asserts text shape, not behaviour. G1, G2, G4 and G5 already fail without the byte compare. Fix: drop that half of R2, or keep it and say it backs the "key never in a `$( )`" invariant only.
+3. **Low.** Design 2, `frontend` in the recreate. It rests on an unverified stale-IP guess (A2) and goes beyond "restart the backend on key change". It also adds downtime, and the plan leaves the same guess for ordinary deploys. Fix: either verify once on the box in C1 (add a check that `/api` answers after a key-change deploy without the frontend recreate) and drop `frontend` if it does, or log the choice under `## Decisions` as a stated assumption.
+4. **Low.** Design 3, Docs. README Environment Variables (line 168-169, "the backend must restart") and Automatic deploys step 2 are not updated. Step 2 now also marks a pending recreate, and line 169 stays true only for local dev. Fix: add both to the README edit list.
+5. **Low.** Design 3 does not touch `docs/project.md`. Its deploy invariant lists what the deploy does and never does. The new recreate and the `recreate-pending` file are a new deploy fact. Fix: add one clause there (adding a fact is allowed; changing an invariant is not).
