@@ -23,6 +23,8 @@ What changed:
 
 Checked: Verify: backend 482 passed, 11 allowed skips, check_skips rc 0; frontend test, lint, build rc 0. Typecheck and backend lint do not exist.
 
+Build review: 0 findings (`plans/key-change-restart.impl-review.md`).
+
 ## Next step
 
-Build review (`plans/key-change-restart.impl-review.md`), push, open the PR. After merge: C1 in the plan (backend start time unchanged on a same-key deploy, changed on a new-key deploy; note the backend IP).
+The PR is open; the user merges it. After merge: C1 in the plan (backend start time unchanged on a same-key deploy, changed on a new-key deploy; note the backend IP).
