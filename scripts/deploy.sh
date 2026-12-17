@@ -6,6 +6,10 @@
 #
 # Its output lands in the GitHub Actions log: never trace, and never print
 # compose config or container logs (both can show values from env files).
+#
+# GROQ_API_KEY comes from Parameter Store into a root-only file on tmpfs, and
+# the backend reads it from there (docker-compose.prod.yml). The value never
+# enters a shell variable or this script's output. plans/param-store-secrets.md.
 set -eu
 
 sha="${1:-}"
@@ -16,6 +20,18 @@ if [ "${#sha}" -ne 40 ]; then
   echo "deploy: usage: deploy.sh <40-hex sha>"
   exit 2
 fi
+
+# The region goes into the aws command line. The case drops any character,
+# newlines included, that grep -x would let through on a second line.
+region="${AWS_REGION:-}"
+case "$region" in
+  "" | *[!a-z0-9-]*) echo "deploy: AWS_REGION must be a region like us-east-1"; exit 2 ;;
+esac
+if ! printf '%s\n' "$region" | grep -Eqx '[a-z]{2}(-[a-z]+)+-[0-9]+'; then
+  echo "deploy: AWS_REGION must be a region like us-east-1"
+  exit 2
+fi
+secret_dir="${DEPLOY_SECRET_DIR:-/run/phonetic-chess}"
 
 # git runs as the clone's owner, so root never takes over its files and git's
 # ownership check does not refuse the repo. Docker runs as root.
@@ -39,11 +55,46 @@ if [ "$head" != "$sha" ]; then
   exit 2
 fi
 
-# 2. Build first: a failed build changes nothing that is running.
+# 2. Read the key before any compose call: a failure changes nothing running,
+#    and every compose call below can resolve the production override.
+#    The old key file stays as it was until the new one is complete.
+echo "deploy: reading GROQ_API_KEY from Parameter Store"
+parent=$(dirname "$secret_dir")
+fs=$(stat -f -c %T "$parent" 2>/dev/null || true)
+if [ "$fs" != "tmpfs" ]; then
+  echo "deploy: $parent is not tmpfs (${fs:-unknown}); the key must stay off disk"
+  exit 1
+fi
+old_umask=$(umask)
+umask 077
+mkdir -p "$secret_dir"
+chmod 700 "$secret_dir"
+new_key="$secret_dir/groq_api_key.new"
+aws_err="$secret_dir/aws-error"
+trap 'rm -f "$new_key" "$aws_err"' EXIT
+if ! AWS_PAGER= aws ssm get-parameter --name /phonetic-chess/GROQ_API_KEY \
+  --with-decryption --query Parameter.Value --output text \
+  --region "$region" > "$new_key" 2> "$aws_err"; then
+  # Raw AWS errors can echo request details: print only the error code.
+  code=$(sed -n 's/.*An error occurred (\([A-Za-z]*\)).*/\1/p' "$aws_err" | head -n 1)
+  echo "deploy: reading GROQ_API_KEY from Parameter Store failed (${code:-no AWS error code})"
+  exit 1
+fi
+if ! grep -q '[^[:space:]]' "$new_key"; then
+  echo "deploy: GROQ_API_KEY in Parameter Store is empty"
+  exit 1
+fi
+# Atomic: a running backend keeps the old file until it is recreated.
+mv -f "$new_key" "$secret_dir/groq_api_key"
+umask "$old_umask"
+export GROQ_SECRET_FILE="$secret_dir/groq_api_key"
+export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+
+# 3. Build first: a failed build changes nothing that is running.
 echo "deploy: building images"
 docker compose build
 
-# 3. Make sure the database runs, without swapping the one the old backend
+# 4. Make sure the database runs, without swapping the one the old backend
 #    is using. The image only applies schema.sql to an empty volume.
 echo "deploy: waiting for the database"
 docker compose up -d --no-recreate db
@@ -57,16 +108,16 @@ until docker compose exec -T db pg_isready -U phonetic -d phonetic_chess >/dev/n
   sleep 2
 done
 
-# 4. schema.sql only adds, and is safe to re-run on live data.
+# 5. schema.sql only adds, and is safe to re-run on live data.
 echo "deploy: applying backend/schema.sql"
 docker compose exec -T db psql -U phonetic -d phonetic_chess \
   -v ON_ERROR_STOP=1 -q -f - < backend/schema.sql
 
-# 5. Swap in the new containers.
+# 6. Swap in the new containers.
 echo "deploy: starting containers"
 docker compose up -d || fail "docker compose up"
 
-# 6. A 404 for a game that does not exist means nginx, the backend and a
+# 7. A 404 for a game that does not exist means nginx, the backend and a
 #    database query all answered. 502: no backend. 500: the query failed.
 tries=0
 while :; do
