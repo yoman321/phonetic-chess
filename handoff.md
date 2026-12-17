@@ -1,34 +1,28 @@
 # Handoff
 
-_Updated 2026-12-16 (param-store-secrets)._
+_Updated 2026-12-17 (key-change-restart)._
 
 > **Separate reminder: on or after 2026-12-23**, build the `claude-haiku` plan (move the AI from Groq to Claude Haiku 5.5). It lives on branch `claude-haiku`, plan `plans/claude-haiku.md` (frozen, approved), with its own `handoff.md`. Ask the user before starting. Nothing here touches it.
 
 ## Where things stand
 
-- `ci-cd` (PR #7) and `ci-free-port` (PR #8) are merged into `main`. Deploys work: run 49924636707 went green on 2026-12-16.
-- The user's open step: turn off root SSH (`PermitRootLogin no`) after checking an `ec2-user` login and a Session Manager session work.
+- `ci-cd` (PR #7), `ci-free-port` (PR #8) and `param-store-secrets` (PR #9) are merged into `main`. The box runs 0c83b62.
+- The Groq key now comes from Parameter Store. Live check 2026-12-17 03:52 UTC (user approved test games on production): an AI move was played by Groq and explained (game `vs2tzhq1`). Earlier tries hit `401 Invalid API Key` (bad paste in Parameter Store), then a stale key file (deploy not re-run, backend not recreated). Test games `vslzqjq0`, `fk6rh5dm`, `21s2ullf`, `t2eplpyb`, `vs2tzhq1` were left idle on production.
+- The user's open steps: README "Groq key in Parameter Store" step 6 (delete the `GROQ_API_KEY=` line from the box's `backend/.env`, re-run the deploy); turn off root SSH.
 
 ## Current work
 
-Feature `param-store-secrets` on branch `param-store-secrets`, cut from `origin/main` at 0caf690. Plan `plans/param-store-secrets.md`, frozen; 6 grader findings decided (5 applied, 1 applied another way).
+Feature `key-change-restart` on branch `key-change-restart`, cut from `origin/main` at 0c83b62. Plan `plans/key-change-restart.md`, frozen; 5 grader findings decided (3 applied, 2 applied another way).
 
-Asked 2026-12-16: "I want also to move the secrets to github (ci/cd) pipeline, so it's nost just plain text in the ec2 box". Told that the key would land in SSM's command history if GitHub sent it, the user chose "ok then use the recommend aws secret store" (Parameter Store). That approved the security change and the rewrite of the `docs/project.md` invariant that began "CI and deploy hold no secrets". Told `AmazonSSMManagedInstanceCore` already lets the box read every parameter, the user said "Yes, go on" (accept it).
+Asked 2026-12-17: offered "make the deploy restart the backend whenever the key changes"; the user said "Yes, build it".
 
 What changed:
-- `scripts/deploy.sh`: checks `AWS_REGION`; new step 2 after the `HEAD` check: `/run` must be tmpfs, then `aws ssm get-parameter --with-decryption` straight into a 0600 file in `/run/phonetic-chess` (dir 0700), atomic `mv`; prints only the AWS error code on failure; exports `GROQ_SECRET_FILE` and `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml`.
-- `docker-compose.prod.yml` (new): backend gets `GROQ_API_KEY_FILE=/run/secrets/groq_api_key` and a `file:` secret from `${GROQ_SECRET_FILE:?}`.
-- `backend/controller_operations/llm.py`: `_read_groq_key()`; file wins when `GROQ_API_KEY_FILE` is set; missing or empty file raises at import.
-- `scripts/ci-deploy.sh`: last SSM line is `AWS_REGION='<region>' sh scripts/deploy.sh <sha>`.
-- Tests: `test_deploy_script.py` (G1), `test_ci_deploy_script.py` (G2), new `test_groq_key_file.py` (G3, G4, R1, R2). 15 gate tests seen failing first (commit cdf2b48).
-- Docs: README (Environment Variables; deploy steps; new "Groq key in Parameter Store" with the user's 6 steps, reboot and key-change notes), `docs/architecture.md` Configuration, `docs/project.md` (invariant rewritten, Infra, Paid calls). BACKLOG (local) has 5 new items.
+- `scripts/deploy.sh`: after the key read, `cmp -s` against the old key file; new bytes or no old file create an empty `recreate-pending` marker in `/run/phonetic-chess`. After `docker compose up -d`, if the marker exists: `docker compose up -d --no-deps --force-recreate backend frontend` (frontend because nginx resolves `backend` once at start), then remove the marker. A failed run keeps it, so the next deploy still recreates.
+- Tests: `backend/tests/test_deploy_script.py` G1-G5, R1-R2; happy-path order and `STEPS` moved to the new spec. 7 gate tests seen failing first (commit 1fb431e).
+- Docs: README (Environment Variables, deploy steps 2 and 6, "To change the key"), `docs/architecture.md` Configuration, `docs/project.md` CI note, `docs/gotchas.md` (key edit not taking effect), BACKLOG (local; key-rotation item removed, IP question added).
 
-Checked: C1 in a scratch copy with a dummy `.env`: `docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q` exits 0 with `GROQ_SECRET_FILE` set and 1 with it unset; the merged config gives only `backend` the secret. Verify: backend 474 passed, 11 allowed skips, check_skips rc 0; frontend test, lint, build rc 0. Typecheck and backend lint do not exist.
-
-The user must do README "Groq key in Parameter Store" steps 1-4 **before** merging; until then every deploy stops at the key read and leaves the old stack serving.
-
-Build review: 0 findings (`plans/param-store-secrets.impl-review.md`).
+Checked: Verify: backend 482 passed, 11 allowed skips, check_skips rc 0; frontend test, lint, build rc 0. Typecheck and backend lint do not exist.
 
 ## Next step
 
-The PR is open. The user does README "Groq key in Parameter Store" steps 1-4, then merges; then steps 5-6 on the box. Watch that first deploy's log for `deploy: reading GROQ_API_KEY from Parameter Store` and a green health check.
+Build review (`plans/key-change-restart.impl-review.md`), push, open the PR. After merge: C1 in the plan (backend start time unchanged on a same-key deploy, changed on a new-key deploy; note the backend IP).
