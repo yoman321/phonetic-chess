@@ -27,6 +27,8 @@ Checked: C1 in a scratch copy with a dummy `.env`: `docker compose -f docker-com
 
 The user must do README "Groq key in Parameter Store" steps 1-4 **before** merging; until then every deploy stops at the key read and leaves the old stack serving.
 
+Build review: 0 findings (`plans/param-store-secrets.impl-review.md`).
+
 ## Next step
 
-Build review (`plans/param-store-secrets.impl-review.md`), fix, re-verify, push, open the PR.
+The PR is open. The user does README "Groq key in Parameter Store" steps 1-4, then merges; then steps 5-6 on the box. Watch that first deploy's log for `deploy: reading GROQ_API_KEY from Parameter Store` and a green health check.
