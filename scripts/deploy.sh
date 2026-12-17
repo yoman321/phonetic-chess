@@ -10,6 +10,8 @@
 # GROQ_API_KEY comes from Parameter Store into a root-only file on tmpfs, and
 # the backend reads it from there (docker-compose.prod.yml). The value never
 # enters a shell variable or this script's output. plans/param-store-secrets.md.
+# The backend reads the key only at import, so new key bytes force a recreate
+# of backend and frontend (plans/key-change-restart.md).
 set -eu
 
 sha="${1:-}"
@@ -84,6 +86,13 @@ if ! grep -q '[^[:space:]]' "$new_key"; then
   echo "deploy: GROQ_API_KEY in Parameter Store is empty"
   exit 1
 fi
+# New bytes (or no old file) mark a recreate for step 6. cmp -s prints
+# nothing. The empty marker survives a failed run, so a later run that finds
+# the same bytes still recreates.
+pending="$secret_dir/recreate-pending"
+if ! cmp -s "$new_key" "$secret_dir/groq_api_key"; then
+  : > "$pending"
+fi
 # Atomic: a running backend keeps the old file until it is recreated.
 mv -f "$new_key" "$secret_dir/groq_api_key"
 umask "$old_umask"
@@ -116,6 +125,15 @@ docker compose exec -T db psql -U phonetic -d phonetic_chess \
 # 6. Swap in the new containers.
 echo "deploy: starting containers"
 docker compose up -d || fail "docker compose up"
+# A new key reaches the backend only in a new container. nginx looks up the
+# backend's address once at start, so the frontend is recreated with it.
+# --no-deps: never touch db.
+if [ -e "$pending" ]; then
+  echo "deploy: the key changed, recreating backend and frontend"
+  docker compose up -d --no-deps --force-recreate backend frontend \
+    || fail "backend recreate"
+  rm -f "$pending"
+fi
 
 # 7. A 404 for a game that does not exist means nginx, the backend and a
 #    database query all answered. 502: no backend. 500: the query failed.
