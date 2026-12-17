@@ -166,7 +166,11 @@ integration"` runs with none present.
 ## Environment Variables
 
 - `GROQ_API_KEY` (required) — set in `backend/.env`. Read once at import
-  (`llm.py:11`), so the backend must restart to pick up a change.
+  (`llm.py`), so the backend must restart to pick up a change.
+- `GROQ_API_KEY_FILE` — production only, set by `docker-compose.prod.yml`. When
+  it is set, the key is read from that file instead, and a missing or empty file
+  stops the backend from starting. When it is not set, `GROQ_API_KEY` is used.
+  Local dev never sets it. See "Groq key in Parameter Store" below.
 - `DATABASE_URL` — overridden in compose to point at the `db` service.
 - Optional tuning: `LLM_MODEL` (default `qwen/qwen3.8-27b`), `LLM_REASONING_EFFORT`
   (default `none`; set to `default` to enable thinking mode), `LLM_TIMEOUT`,
@@ -207,22 +211,27 @@ and `git merge --ff-only <tested commit>` as the clone's owner, then runs
 `scripts/deploy.sh`:
 
 1. check `HEAD` is the tested commit;
-2. `docker compose build` (a failed build changes nothing that is running);
-3. start `db` if it is down, without replacing it, and wait for it;
-4. apply `backend/schema.sql` (safe to re-run);
-5. `docker compose up -d`;
-6. health check: `GET http://127.0.0.1:8080/api/sessions/deploy-healthcheck`
+2. read `GROQ_API_KEY` from AWS Parameter Store into
+   `/run/phonetic-chess/groq_api_key` (tmpfs, so memory only; mode 0600, root
+   only), and turn on `docker-compose.prod.yml`, which mounts that file into
+   the backend. A failed or empty read stops here and changes nothing;
+3. `docker compose build` (a failed build changes nothing that is running);
+4. start `db` if it is down, without replacing it, and wait for it;
+5. apply `backend/schema.sql` (safe to re-run);
+6. `docker compose up -d`;
+7. health check: `GET http://127.0.0.1:8080/api/sessions/deploy-healthcheck`
    must answer `404` (nginx, backend and a database query all worked).
 
 If a step fails, the job goes red with the box's output. Nothing rolls back. A
-failed build or schema step leaves the old containers serving. A failed step 5
-or 6 may leave new containers up but unhealthy. Fix it on `main`; the next
+failed key read, build or schema step leaves the old containers serving. A
+failed step 6 or 7 may leave new containers up but unhealthy. Fix it on `main`; the next
 deploy re-runs every step. A box whose `main` has local commits or changes
 fails at the merge and is left as it was.
 
 Deploy logs are public in the Actions tab if the repo is public. They hold no
-secrets: the scripts never print `backend/.env`, the environment, compose
-config or container logs.
+secrets: the scripts never print `backend/.env`, the Groq key, the environment,
+compose config or container logs. On a failed key read, only the AWS error code
+is printed (for example `AccessDeniedException`).
 
 #### One-time setup (AWS console and GitHub settings)
 
@@ -306,6 +315,91 @@ config or container logs.
 
 The next push to `main` deploys. To see it, open the run in the Actions tab;
 the `deploy` job prints the box's output when it ends.
+
+#### Groq key in Parameter Store
+
+The key lives in AWS Systems Manager Parameter Store as an encrypted
+SecureString, not in a plain file on the box. Each deploy reads it with the
+box's own instance role and writes it to memory only (`/run` is tmpfs). The
+backend reads it from a mounted file, so it is never in the container's
+environment or in Docker's on-disk container config. GitHub never sees it.
+Standard parameters cost nothing.
+
+Do steps 1-4 **before** merging the change that adds this. Until they are
+done, every deploy stops at the key read and leaves the old containers
+serving.
+
+1. **Check the box the way the deploy sees it.** Systems Manager → Run Command
+   → Run command → `AWS-RunShellScript`, target the instance, commands:
+
+   ```bash
+   aws --version            # must be aws-cli/2.x
+   stat -f -c %T /run       # must print tmpfs
+   swapon --show            # should print nothing (swap could write memory to disk)
+   grep PRETTY_NAME /etc/os-release
+   docker compose version
+   ```
+2. **Create the parameter.** Systems Manager → Parameter Store → Create
+   parameter. Name `/phonetic-chess/GROQ_API_KEY`, tier Standard, type
+   SecureString, KMS key `alias/aws/ssm` (the default). Paste the key as the
+   value. Using the console keeps it out of any shell history.
+3. **Let the box read it.** IAM → Roles → the instance role (the one with
+   `AmazonSSMManagedInstanceCore`) → Add permissions → Create inline policy,
+   JSON (put in your region and account id):
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Action": "ssm:GetParameter",
+       "Resource": "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/phonetic-chess/GROQ_API_KEY"
+     }]
+   }
+   ```
+
+   `AmazonSSMManagedInstanceCore` already lets the box read every parameter in
+   the account, so this one only writes the intent down. Keep that in mind
+   before you store other secrets in Parameter Store. No `kms:Decrypt` line is
+   needed for the default `aws/ssm` key.
+4. **Check the read.** Same Run Command, put in your region:
+
+   ```bash
+   aws ssm get-parameter --name /phonetic-chess/GROQ_API_KEY --with-decryption --region REGION --query Parameter.Name --output text
+   ```
+
+   It must print `/phonetic-chess/GROQ_API_KEY`: the name, not the key. An
+   `AccessDeniedException` that mentions KMS means the key needs a
+   `kms:Decrypt` permission after all.
+5. **Merge and deploy.** The deploy must go green. Play one move against the
+   AI. Then, on the box, in the clone:
+
+   ```bash
+   C=$(sudo docker compose ps -q backend)
+   sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $C | grep -cx 'GROQ_API_KEY_FILE=/run/secrets/groq_api_key'   # must print 1
+   sudo docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' $C | grep -cx /run/secrets/groq_api_key   # must print 1
+   ```
+
+   These print counts only, never values.
+6. **Only then remove the old copy.** Delete the `GROQ_API_KEY=` line from the
+   box's `backend/.env`. Keep the file: compose still reads the other
+   settings from it. Re-run the deploy, then check:
+
+   ```bash
+   sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $(sudo docker compose ps -q backend) | grep -c '^GROQ_API_KEY='   # must print 0
+   ```
+
+**After a reboot** `/run` is empty, and nothing starts on its own (the
+services have no restart policy, as before). Re-run the `deploy` job of the
+latest `ci` run on `main` (Actions tab → that run → Re-run jobs). An older run
+fails its `HEAD` check. Never start the stack with a bare
+`docker compose up -d` on the box: without the production file, the backend
+has no key.
+
+**To change the key**, update the parameter, then re-run the deploy. The
+deploy writes the new key file, but a running backend keeps the old key until
+its container is recreated, which a deploy does only when the backend's image
+or settings changed. A forced recreate is in `BACKLOG.md`.
 
 ## Cost & Abuse Protection
 

@@ -6,9 +6,28 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from error_logger import logger
 
+def _read_groq_key():
+    # In production the key comes from a secret file that deploy.sh fills from
+    # Parameter Store (docker-compose.prod.yml), so it never sits in the
+    # container's environment. A set but missing or empty file stops the boot:
+    # a silent empty key would turn every AI move into a fallback.
+    path = os.environ.get("GROQ_API_KEY_FILE")
+    if not path:
+        return os.environ.get("GROQ_API_KEY", "")
+    try:
+        with open(path) as f:
+            key = f.read().strip()
+    except OSError:
+        key = ""
+    if not key:
+        raise RuntimeError(
+            f"GROQ_API_KEY_FILE is set but {path} is missing or empty") from None
+    return key
+
+
 # Groq exposes an OpenAI-compatible API at this base URL, so the openai SDK
 # works against it unchanged — only api_key and base_url differ.
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_API_KEY = _read_groq_key()
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen/qwen3.8-27b")
 LLM_TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "30"))

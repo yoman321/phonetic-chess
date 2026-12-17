@@ -1,29 +1,34 @@
 # Handoff
 
-_Updated 2026-12-16 (ci-free-port)._
+_Updated 2026-12-16 (param-store-secrets)._
 
 > **Separate reminder: on or after 2026-12-23**, build the `claude-haiku` plan (move the AI from Groq to Claude Haiku 5.5). It lives on branch `claude-haiku`, plan `plans/claude-haiku.md` (frozen, approved), with its own `handoff.md`. Ask the user before starting. Nothing here touches it.
 
 ## Where things stand
 
-- `ci-cd` (PR #7) is merged into `main`. The user did the one-time AWS and GitHub setup. The first deploy, run 49924636707, went green on attempt 4 on 2026-12-16; https://phoneticchess.duckdns.org answered 200 and the API 404 for a missing game. On the way: attempt 1 hit a port clash on GitHub's runner (55432 in use); attempt 2 hit `AssumeRoleWithWebIdentity` denied (the user fixed the trust policy); attempt 3 hit `compose build requires buildx 0.17.0 or later` (the user installed buildx v0.39.1 on the box).
-- The box now runs `main` at 2e0074a. It had been on b864d44.
-- The user's open step: turn off root SSH (`PermitRootLogin no`), and optionally close port 22 once Session Manager works.
+- `ci-cd` (PR #7) and `ci-free-port` (PR #8) are merged into `main`. Deploys work: run 49924636707 went green on 2026-12-16.
+- The user's open step: turn off root SSH (`PermitRootLogin no`) after checking an `ec2-user` login and a Session Manager session work.
 
 ## Current work
 
-Feature `ci-free-port` on branch `ci-free-port`, cut from `origin/main` at 2e0074a. Plan `plans/ci-free-port.md`, frozen, one graded build-time amendment (7: the zero-count workflow check became regression check R5, since it passed before the work).
+Feature `param-store-secrets` on branch `param-store-secrets`, cut from `origin/main` at 0caf690. Plan `plans/param-store-secrets.md`, frozen; 6 grader findings decided (5 applied, 1 applied another way).
 
-Asked 2026-12-16: the user said "Yes, make it" to a PR that lets CI pick a free port for the throwaway test database, plus doc notes. Also asked "so on ec2, let the ci pick any unused port?": no, only GitHub's runner; EC2 is untouched.
+Asked 2026-12-16: "I want also to move the secrets to github (ci/cd) pipeline, so it's nost just plain text in the ec2 box". Told that the key would land in SSM's command history if GitHub sent it, the user chose "ok then use the recommend aws secret store" (Parameter Store). That approved the security change and the rewrite of the `docs/project.md` invariant that began "CI and deploy hold no secrets". Told `AmazonSSMManagedInstanceCore` already lets the box read every parameter, the user said "Yes, go on" (accept it).
 
 What changed:
-- `backend/scripts/testdb.sh`: `TESTDB_PORT=auto` runs the container with `-p 127.0.0.1::5432` (Docker picks the port), retries `docker run` up to 3 times, reads it back with `docker port`, validates `127.0.0.1:<1-65535>`, and prints one `TEST_DATABASE_URL=...` line. Unset: unchanged, 55432. Other values exit 2. Auto mode without Docker exits 1.
-- `.github/workflows/ci.yml`: `TESTDB_PORT=auto backend/scripts/testdb.sh up >> "$GITHUB_ENV"`.
-- Tests: `backend/tests/test_testdb_script.py` (G1, R1-R4), `test_ci_workflow.py` (G2, R5). 15 gate tests seen failing first (commit 3faabd1).
-- Docs: `docs/gotchas.md` (trust policy, buildx, busy 55432), README (Tests; One-time setup step 2: buildx 0.17+ with checksum-checked install), `docs/architecture.md`, `docs/project.md` Databases.
+- `scripts/deploy.sh`: checks `AWS_REGION`; new step 2 after the `HEAD` check: `/run` must be tmpfs, then `aws ssm get-parameter --with-decryption` straight into a 0600 file in `/run/phonetic-chess` (dir 0700), atomic `mv`; prints only the AWS error code on failure; exports `GROQ_SECRET_FILE` and `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml`.
+- `docker-compose.prod.yml` (new): backend gets `GROQ_API_KEY_FILE=/run/secrets/groq_api_key` and a `file:` secret from `${GROQ_SECRET_FILE:?}`.
+- `backend/controller_operations/llm.py`: `_read_groq_key()`; file wins when `GROQ_API_KEY_FILE` is set; missing or empty file raises at import.
+- `scripts/ci-deploy.sh`: last SSM line is `AWS_REGION='<region>' sh scripts/deploy.sh <sha>`.
+- Tests: `test_deploy_script.py` (G1), `test_ci_deploy_script.py` (G2), new `test_groq_key_file.py` (G3, G4, R1, R2). 15 gate tests seen failing first (commit cdf2b48).
+- Docs: README (Environment Variables; deploy steps; new "Groq key in Parameter Store" with the user's 6 steps, reboot and key-change notes), `docs/architecture.md` Configuration, `docs/project.md` (invariant rewritten, Infra, Paid calls). BACKLOG (local) has 5 new items.
 
-Checked before coding: `-p 127.0.0.1::5432` in Docker's parser source (empty host port is allocated by the daemon); `docker port` prints `host_ip:host_port`; `$GITHUB_ENV` takes `NAME=value` and later steps see it. The PR's own CI run is the live check.
+Checked: C1 in a scratch copy with a dummy `.env`: `docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q` exits 0 with `GROQ_SECRET_FILE` set and 1 with it unset; the merged config gives only `backend` the secret. Verify: backend 474 passed, 11 allowed skips, check_skips rc 0; frontend test, lint, build rc 0. Typecheck and backend lint do not exist.
+
+The user must do README "Groq key in Parameter Store" steps 1-4 **before** merging; until then every deploy stops at the key read and leaves the old stack serving.
+
+Build review: 0 findings (`plans/param-store-secrets.impl-review.md`).
 
 ## Next step
 
-Verify, build review, push, open the PR, and confirm its CI run shows `testdb.sh: test database on 127.0.0.1:<port>` and the backend tests pass.
+The PR is open. The user does README "Groq key in Parameter Store" steps 1-4, then merges; then steps 5-6 on the box. Watch that first deploy's log for `deploy: reading GROQ_API_KEY from Parameter Store` and a green health check.

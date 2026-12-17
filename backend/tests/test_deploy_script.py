@@ -1,10 +1,14 @@
-"""G2, plans/ci-cd.md: scripts/deploy.sh on the box, run against stubs.
+"""G2, plans/ci-cd.md, and G1, plans/param-store-secrets.md: scripts/deploy.sh
+on the box, run against stubs.
 
-It rebuilds and restarts the compose stack for one tested commit, applies
-schema.sql, and checks the site answers. It stops at the first failure, never
-touches backend/.env and never prints a secret.
+It reads GROQ_API_KEY from Parameter Store into a 0600 file on tmpfs, rebuilds
+and restarts the compose stack for one tested commit, applies schema.sql, and
+checks the site answers. It stops at the first failure, never touches
+backend/.env and never prints a secret.
 """
+import os
 import re
+import stat as stat_mod
 import shutil
 
 import pytest
@@ -15,6 +19,13 @@ DEPLOY = REPO_ROOT / "scripts" / "deploy.sh"
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
 SECRET = "gsk_SENTINEL"
+PSTORE_SECRET = "gsk_PSTORE_SENTINEL"
+REGION = "us-east-1"
+OVERRIDE = "docker-compose.yml:docker-compose.prod.yml"
+
+STEP_AWS = ("aws ssm get-parameter --name /phonetic-chess/GROQ_API_KEY"
+            " --with-decryption --query Parameter.Value --output text"
+            f" --region {REGION}")
 
 STEP_REV = "git rev-parse HEAD"
 STEP_BUILD = "docker compose build"
@@ -27,9 +38,9 @@ STEP_HEALTH = ("curl -s -o /dev/null -w %{http_code} --max-time 5"
                " http://127.0.0.1:8080/api/sessions/deploy-healthcheck")
 PS = "docker compose ps"
 
-HAPPY_ORDER = [STEP_REV, STEP_BUILD, STEP_DB, PG_READY, STEP_SCHEMA, STEP_UP,
+HAPPY_ORDER = [STEP_REV, STEP_AWS, STEP_BUILD, STEP_DB, PG_READY, STEP_SCHEMA, STEP_UP,
                STEP_HEALTH]
-STEPS = [STEP_REV, STEP_BUILD, STEP_DB, STEP_SCHEMA, STEP_UP]
+STEPS = [STEP_REV, STEP_AWS, STEP_BUILD, STEP_DB, STEP_SCHEMA, STEP_UP]
 
 
 @pytest.fixture
@@ -45,8 +56,19 @@ def box(tmp_path):
     env_file.write_text(f"GROQ_API_KEY={SECRET}\n")
 
     stubs = StubBin(tmp_path)
+    stubs.add("aws", r'''
+case "${AWS_MODE:-ok}" in
+  ok) printf '%s\n' "__PSTORE__";;
+  empty) printf '\n';;
+  fail)
+    printf '%s\n' "__PSTORE__"
+    printf 'An error occurred (AccessDeniedException) when calling the GetParameter operation: __PSTORE__\n' >&2
+    exit 254;;
+esac'''.replace("__PSTORE__", PSTORE_SECRET))
     stubs.add("git", 'case "$*" in "rev-parse HEAD") echo "$HEAD_SHA";; esac')
     stubs.add("docker", r'''
+if [ -n "${GROQ_SECRET_FILE:-}" ] && [ -f "$GROQ_SECRET_FILE" ]; then seen=yes; else seen=no; fi
+printf '%s|%s|%s\n' "${COMPOSE_FILE:-}" "${GROQ_SECRET_FILE:-}" "$seen" >> "$STUB_STATE/compose-env"
 case "$*" in
   *pg_isready*) exit "$(pick pg "${PG_READY_RC:-0}")";;
   *psql*) cat > "$STUB_STATE/psql-stdin";;
@@ -54,15 +76,20 @@ esac''')
     stubs.add("curl", 'printf %s "$(pick curl "${CURL_CODES:-404}")"')
     stubs.add("sleep")
     stubs.add("id", 'echo "${ID_U:-1000}"')
-    stubs.add("stat", 'echo ec2-user')
+    stubs.add("stat", 'case "$1" in -f) echo "${FS_TYPE:-tmpfs}";; *) echo ec2-user;; esac')
     stubs.add("sudo", 'shift 3; exec "$@"')
     stat = env_file.stat()
+    secret_dir = tmp_path / "run" / "phonetic-chess"
     return {"repo": repo, "stubs": stubs, "env_file": env_file,
-            "env_before": (env_file.read_bytes(), stat.st_mtime_ns)}
+            "env_before": (env_file.read_bytes(), stat.st_mtime_ns),
+            "secret_dir": secret_dir}
 
 
 def _run(box, *args, **env):
     env.setdefault("HEAD_SHA", SHA)
+    env.setdefault("AWS_REGION", REGION)
+    env.setdefault("DEPLOY_SECRET_DIR", str(box["secret_dir"]))
+    env = {k: v for k, v in env.items() if v is not None}
     argv = ["sh", "scripts/deploy.sh", *args] if args else ["sh", "scripts/deploy.sh"]
     result = box["stubs"].run(argv, env=env, cwd=box["repo"])
     _check_never_leaks(box, result)
@@ -71,6 +98,7 @@ def _run(box, *args, **env):
 
 def _check_never_leaks(box, result):
     assert_no_secret(result, SECRET)
+    assert_no_secret(result, PSTORE_SECRET)
     data, mtime = box["env_before"]
     assert box["env_file"].read_bytes() == data
     assert box["env_file"].stat().st_mtime_ns == mtime
@@ -80,7 +108,7 @@ def _check_never_leaks(box, result):
 
 def _steps(box):
     return [ln for ln in box["stubs"].calls()
-            if ln.startswith(("git ", "docker ", "curl ", "sudo "))]
+            if ln.startswith(("git ", "aws ", "docker ", "curl ", "sudo "))]
 
 
 def test_happy_path_runs_every_step_in_order(box):
@@ -155,3 +183,94 @@ def test_script_text_never_traces_or_reads_env(needle):
     assert DEPLOY.is_file(), f"missing {DEPLOY}"
     text = "\n".join(script_lines(DEPLOY))
     assert not re.search(re.escape(needle), text), needle
+
+
+# --- G1, plans/param-store-secrets.md: the key read from Parameter Store ---
+
+def _key_file(box):
+    return box["secret_dir"] / "groq_api_key"
+
+
+def _mode(path):
+    return stat_mod.S_IMODE(os.stat(path).st_mode)
+
+
+def _compose_env(box):
+    f = box["stubs"].state / "compose-env"
+    return f.read_text().splitlines() if f.exists() else []
+
+
+def _old_key(box, dir_mode=0o700, file_mode=0o600):
+    d = box["secret_dir"]
+    d.mkdir(parents=True)
+    d.chmod(dir_mode)
+    _key_file(box).write_text("OLD_KEY\n")
+    _key_file(box).chmod(file_mode)
+    return _key_file(box).read_bytes()
+
+
+def test_key_read_once_into_0600_file_every_compose_call_sees_it(box):
+    result = _run(box, SHA)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert box["stubs"].calls("aws ") == [STEP_AWS]
+    key = _key_file(box)
+    assert _mode(key) == 0o600
+    assert _mode(box["secret_dir"]) == 0o700
+    assert key.read_text().strip() == PSTORE_SECRET
+    assert sorted(os.listdir(box["secret_dir"])) == ["groq_api_key"]
+    docker_calls = box["stubs"].calls("docker ")
+    records = _compose_env(box)
+    assert len(records) == len(docker_calls) > 0
+    assert set(records) == {f"{OVERRIDE}|{key}|yes"}
+
+
+def test_loose_dir_and_old_file_are_tightened_and_replaced(box):
+    _old_key(box, dir_mode=0o755, file_mode=0o644)
+    result = _run(box, SHA)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _mode(box["secret_dir"]) == 0o700
+    assert _mode(_key_file(box)) == 0o600
+    assert _key_file(box).read_text().strip() == PSTORE_SECRET
+
+
+def test_failed_read_prints_only_the_error_code_and_changes_nothing(box):
+    before = _old_key(box)
+    result = _run(box, SHA, AWS_MODE="fail")
+    assert result.returncode == 1
+    assert "AccessDeniedException" in result.stdout
+    assert box["stubs"].calls("docker ") == []
+    assert _key_file(box).read_bytes() == before
+    assert os.listdir(box["secret_dir"]) == ["groq_api_key"]
+
+
+def test_empty_value_fails_before_any_compose_call(box):
+    before = _old_key(box)
+    result = _run(box, SHA, AWS_MODE="empty")
+    assert result.returncode == 1
+    assert box["stubs"].calls("docker ") == []
+    assert _key_file(box).read_bytes() == before
+    assert os.listdir(box["secret_dir"]) == ["groq_api_key"]
+
+
+def test_secret_dir_not_on_tmpfs_fails_before_aws(box):
+    result = _run(box, SHA, FS_TYPE="xfs")
+    assert result.returncode == 1
+    assert box["stubs"].calls("aws ") == []
+    assert box["stubs"].calls("docker ") == []
+    assert not box["secret_dir"].exists()
+
+
+@pytest.mark.parametrize("region", [None, "us-east-1; id"],
+                         ids=["unset", "injection"])
+def test_bad_region_exits_2_before_any_call(box, region):
+    result = _run(box, SHA, AWS_REGION=region)
+    assert result.returncode == 2
+    assert _steps(box) == []
+
+
+def test_script_text_never_holds_the_key_in_a_variable_or_cats_it():
+    assert DEPLOY.is_file(), f"missing {DEPLOY}"
+    lines = script_lines(DEPLOY)
+    assert [ln for ln in lines if "$(" in ln and "get-parameter" in ln] == []
+    assert [ln for ln in lines
+            if re.search(r"\bcat\b", ln) and "groq_api_key" in ln] == []

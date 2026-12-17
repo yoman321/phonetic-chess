@@ -45,11 +45,13 @@ export AWS_ROLE_ARN AWS_REGION
 # Fetch and merge are sent from this tested commit, so the deploy.sh that runs
 # on the box is always the one just merged. The fd-9 lock frees itself when
 # the last process holding it dies, even after a kill.
-python3 - "$params_file" "$DEPLOY_DIR" "$GITHUB_SHA" <<'PY'
+# deploy.sh needs the region to read the Groq key from Parameter Store; the
+# box has no region of its own configured. Already checked by valid above.
+python3 - "$params_file" "$DEPLOY_DIR" "$GITHUB_SHA" "$AWS_REGION" <<'PY'
 import json
 import sys
 
-path, box_dir, sha = sys.argv[1:4]
+path, box_dir, sha, region = sys.argv[1:5]
 commands = [
     "set -eu",
     "exec 9>/run/lock/phonetic-chess-deploy.lock",
@@ -58,7 +60,7 @@ commands = [
     "o=$(stat -c %U .)",
     'sudo -u "$o" -H git fetch origin main',
     f'sudo -u "$o" -H git merge --ff-only {sha}',
-    f"sh scripts/deploy.sh {sha}",
+    f"AWS_REGION='{region}' sh scripts/deploy.sh {sha}",
 ]
 with open(path, "w") as f:
     # executionTimeout stays under the 180 x 10 s poll window, so a deploy

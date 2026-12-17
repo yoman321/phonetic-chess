@@ -479,7 +479,11 @@ chat message.
 
 ## Configuration
 
-`GROQ_API_KEY` is required and read at import (`llm.py:11`). `DATABASE_URL` is
+`GROQ_API_KEY` is required and read at import (`llm.py`, `_read_groq_key`).
+In production `docker-compose.prod.yml` sets `GROQ_API_KEY_FILE`, and the key
+is read from that file instead (filled by `scripts/deploy.sh` from AWS
+Parameter Store, on tmpfs); a missing or empty file stops the boot. Without
+`GROQ_API_KEY_FILE`, the environment value is used, as in local dev. `DATABASE_URL` is
 read per connection by `db.py` and is force-overridden in compose to point at the
 `db` service, so the value in `backend/.env` is ignored under Docker.
 
