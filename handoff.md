@@ -8,7 +8,7 @@ _Updated 2026-12-17 (key-change-restart)._
 
 - `ci-cd` (PR #7), `ci-free-port` (PR #8) and `param-store-secrets` (PR #9) are merged into `main`. The box runs 0c83b62.
 - The Groq key now comes from Parameter Store. Live check 2026-12-17 03:52 UTC (user approved test games on production): an AI move was played by Groq and explained (game `vs2tzhq1`). Earlier tries hit `401 Invalid API Key` (bad paste in Parameter Store), then a stale key file (deploy not re-run, backend not recreated). Test games `vslzqjq0`, `fk6rh5dm`, `21s2ullf`, `t2eplpyb`, `vs2tzhq1` were left idle on production.
-- The user's open steps: README "Groq key in Parameter Store" step 6 (delete the `GROQ_API_KEY=` line from the box's `backend/.env`, re-run the deploy); turn off root SSH.
+- 2026-12-17: the user reports the `GROQ_API_KEY` line is deleted from the box's `backend/.env` (README step 6). Their open step: turn off root SSH.
 
 ## Current work
 
