@@ -1,32 +1,29 @@
 # Handoff
 
-_Updated 2026-12-16 (ci-cd)._
+_Updated 2026-12-16 (ci-free-port)._
 
-> **Separate reminder: on or after 2026-12-23**, build the `claude-haiku` plan (move the AI from Groq to Claude Haiku 5.5). It lives on branch `claude-haiku`, plan `plans/claude-haiku.md` (frozen, approved), with its own `handoff.md`. Ask the user before starting. Nothing in `ci-cd` touches it.
+> **Separate reminder: on or after 2026-12-23**, build the `claude-haiku` plan (move the AI from Groq to Claude Haiku 5.5). It lives on branch `claude-haiku`, plan `plans/claude-haiku.md` (frozen, approved), with its own `handoff.md`. Ask the user before starting. Nothing here touches it.
+
+## Where things stand
+
+- `ci-cd` (PR #7) is merged into `main`. The user did the one-time AWS and GitHub setup. The first deploy, run 49924636707, went green on attempt 4 on 2026-12-16; https://phoneticchess.duckdns.org answered 200 and the API 404 for a missing game. On the way: attempt 1 hit a port clash on GitHub's runner (55432 in use); attempt 2 hit `AssumeRoleWithWebIdentity` denied (the user fixed the trust policy); attempt 3 hit `compose build requires buildx 0.17.0 or later` (the user installed buildx v0.39.1 on the box).
+- The box now runs `main` at 2e0074a. It had been on b864d44.
+- The user's open step: turn off root SSH (`PermitRootLogin no`), and optionally close port 22 once Session Manager works.
 
 ## Current work
 
-Feature `ci-cd` on branch `ci-cd`, cut from `origin/main` at ea8e7e6. Plan `plans/ci-cd.md`, frozen, with one graded build-time amendment.
+Feature `ci-free-port` on branch `ci-free-port`, cut from `origin/main` at 2e0074a. Plan `plans/ci-free-port.md`, frozen, one graded build-time amendment (7: the zero-count workflow check became regression check R5, since it passed before the work).
 
-Asked 2026-12-16: "I need to build a ci/cd pipeline to auto update and build docker on my remote session using aws ec2 instance right now, what do you recommend". Offered three ways to reach the box; the user chose "SSM + OIDC". Answers to the plan's open questions: add the three GitHub-owned actions pinned by SHA ("Yes, add them"); every push to `main` may deploy ("Every push to main"); public deploy logs are fine. The user also said: "deploy is needed, but not deplying ec2 itself, we just need the docker to rebuild right?" Yes: a deploy only rebuilds Docker on the existing box.
+Asked 2026-12-16: the user said "Yes, make it" to a PR that lets CI pick a free port for the throwaway test database, plus doc notes. Also asked "so on ec2, let the ci pick any unused port?": no, only GitHub's runner; EC2 is untouched.
 
-What was built:
-- `.github/workflows/ci.yml`: job `test` (PRs and pushes to `main`) runs the Verify commands plus `backend/scripts/check_skips.py`; job `deploy` (push to `main`, after `test`, only when repo variable `DEPLOY_ENABLED` is `true`) runs `scripts/ci-deploy.sh`.
-- `scripts/ci-deploy.sh` (runner): validates inputs, gets the GitHub OIDC token into a 0600 file, lets the AWS CLI assume `AWS_ROLE_ARN`, sends one SSM `AWS-RunShellScript` (lock, fetch, `merge --ff-only <sha>`, `sh scripts/deploy.sh <sha>`), polls up to 180 x 10 s.
-- `scripts/deploy.sh` (box): HEAD check, `compose build`, db up `--no-recreate`, `schema.sql`, `compose up -d`, health check `404` on `/api/sessions/deploy-healthcheck`.
-- Gates G1-G4 in `backend/tests/` (`test_ci_workflow.py`, `test_deploy_script.py`, `test_ci_deploy_script.py`, `test_check_skips.py`, helper `stub_bin.py`). 71 tests, all seen failing first for the missing files (commit 7716400).
-- Docs: README "Automatic deploys (CI/CD)" with the one-time AWS and GitHub setup; `docs/project.md` Commands, Databases → Production, Stack, Paid calls, one new invariant; `BACKLOG.md` (local) out-of-scope items.
+What changed:
+- `backend/scripts/testdb.sh`: `TESTDB_PORT=auto` runs the container with `-p 127.0.0.1::5432` (Docker picks the port), retries `docker run` up to 3 times, reads it back with `docker port`, validates `127.0.0.1:<1-65535>`, and prints one `TEST_DATABASE_URL=...` line. Unset: unchanged, 55432. Other values exit 2. Auto mode without Docker exits 1.
+- `.github/workflows/ci.yml`: `TESTDB_PORT=auto backend/scripts/testdb.sh up >> "$GITHUB_ENV"`.
+- Tests: `backend/tests/test_testdb_script.py` (G1, R1-R4), `test_ci_workflow.py` (G2, R5). 15 gate tests seen failing first (commit 3faabd1).
+- Docs: `docs/gotchas.md` (trust policy, buildx, busy 55432), README (Tests; One-time setup step 2: buildx 0.17+ with checksum-checked install), `docs/architecture.md`, `docs/project.md` Databases.
 
-Deviation: G1's `${{` name pattern was `[A-Z_]+`, which rejected the plan's own `EC2_INSTANCE_ID`. Widened to `[A-Z0-9_]+`, logged as amendment 8, graded by a fresh `plan-grader` (0 high, 0 medium).
-
-Checked in docs/source before coding: OIDC token field `value` (actions/toolkit `oidc-utils.ts`), AWS CLI env vars, `send-command` / `get-command-invocation` flags and status values, action SHAs (checkout v7.0.1, setup-python v7.1.0, setup-node v7.2.0) and their inputs.
-
-## Where it stands
-
-Verify passed locally: backend 433 passed, 11 skips (all live-provider; `check_skips.py` says "433 ran, 11 allowed skips"); frontend 20 passed; lint exit 0; build exit 0. Typecheck and backend lint do not exist. Docker Desktop was not running; the test database was an already-running local `initdb` cluster on 55432 (a sandboxed `testdb.sh up` cannot start one: shared memory is blocked).
-
-Not testable here: the workflow on GitHub and the real AWS path. The PR's own `test` run is the first real check of the workflow. The deploy path is untested until the user does the README setup and sets `DEPLOY_ENABLED`.
+Checked before coding: `-p 127.0.0.1::5432` in Docker's parser source (empty host port is allocated by the daemon); `docker port` prints `host_ip:host_port`; `$GITHUB_ENV` takes `NAME=value` and later steps see it. The PR's own CI run is the live check.
 
 ## Next step
 
-Build review (`build-reviewer`), then push `ci-cd` and open the pull request. After merge, the user does README → "One-time setup".
+Verify, build review, push, open the PR, and confirm its CI run shows `testdb.sh: test database on 127.0.0.1:<port>` and the backend tests pass.

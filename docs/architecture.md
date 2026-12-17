@@ -544,7 +544,8 @@ that `move` doesn't.
 
 **The test suite is two tiers.** `backend/tests/` runs against fakes by default;
 `@pytest.mark.integration` marks the tests that need a live Postgres, which
-`backend/scripts/testdb.sh` brings up on 127.0.0.1:55432. The frontend uses vitest
+`backend/scripts/testdb.sh` brings up on 127.0.0.1:55432 (in CI, on a port
+Docker picks: `TESTDB_PORT=auto`). The frontend uses vitest
 against a hand-driven fake socket. See `docs/project.md` for the commands.
 
 **CORS is fully open** — `CORS(app)` and `cors_allowed_origins="*"` (`application.py:21`).

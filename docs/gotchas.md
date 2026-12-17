@@ -20,6 +20,16 @@ Known issues, symptom → fix. Delete an entry once its cause is fixed.
   reach the write must fill the log — `log.add_attempt(...)` and `log.finish(...)`
   — or it silently asserts nothing.
 
+- The `deploy` job fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` →
+  the deploy role's trust policy must match: provider ARN with the account id,
+  `aud` `sts.amazonaws.com`, `sub` `repo:yoman321/phonetic-chess:ref:refs/heads/main`
+  (README, One-time setup, step 4).
+- The `deploy` job fails at build with `compose build requires buildx 0.17.0 or later`
+  → install a newer buildx plugin on the box (README, One-time setup, step 2).
+- `testdb.sh up` fails with `address already in use` on 55432 → something else
+  holds the port; run `export "$(TESTDB_PORT=auto backend/scripts/testdb.sh up)"`
+  to let Docker pick one.
+
 - The move-prompt benchmark runs all 60 paid provider calls and only then dies
   with `this Build session requires the Codex CLI` → `judge.py` hardcodes Codex
   flags and `cli_info` checks the CLI name last, after the arms. Run it with

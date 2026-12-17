@@ -151,11 +151,14 @@ backend/scripts/testdb.sh up
 backend/scripts/testdb.sh down
 ```
 
-`backend/scripts/testdb.sh` starts a throwaway Postgres on **127.0.0.1:55432**,
-never the compose `db` service, so test data cannot touch the development volume.
+`backend/scripts/testdb.sh` starts a throwaway Postgres on **127.0.0.1:55432**
+(CI: `TESTDB_PORT=auto`, a Docker-picked port), never the compose `db` service, so test data cannot touch the development volume.
 It builds `backend/db.Dockerfile` when the Docker daemon is reachable and
 otherwise falls back to a local `initdb` cluster under `TMPDIR` (needs
 postgres 16 on `PATH`). Point the tier somewhere else with `TEST_DATABASE_URL`.
+With `TESTDB_PORT=auto` (Docker only), Docker picks a free port and `up` prints
+one `TEST_DATABASE_URL=...` line; CI appends it to `$GITHUB_ENV`. If 55432 is
+busy on your machine: `export "$(TESTDB_PORT=auto backend/scripts/testdb.sh up)"`.
 
 Tests marked `integration` are the only ones that need a database; `-m "not
 integration"` runs with none present.
@@ -231,6 +234,16 @@ config or container logs.
    `/home/ec2-user/phonetic-chess`). As its owner, `git fetch origin main` must
    work with no password prompt, and `git status` must be clean on `main`.
    Check `docker compose version` (v2) and `flock --version` work.
+   Check `sudo docker buildx version` shows 0.17 or newer: `docker compose
+   build` needs it. If it is older, install a newer one, for example v0.39.1
+   (the `t4g` is ARM):
+
+   ```bash
+   cd /tmp && curl -fsSLO https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-arm64 && curl -fsSLO https://github.com/docker/buildx/releases/download/v0.39.1/checksums.txt
+   grep 'buildx-v0.39.1.linux-arm64$' checksums.txt | sha256sum -c -   # must say OK
+   sudo install -D -m 755 buildx-v0.39.1.linux-arm64 /usr/local/lib/docker/cli-plugins/docker-buildx
+   sudo docker buildx version
+   ```
 3. **OIDC provider.** IAM → Identity providers → Add provider → OpenID Connect.
    Provider URL `https://token.actions.githubusercontent.com`, audience
    `sts.amazonaws.com`.

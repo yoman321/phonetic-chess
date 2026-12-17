@@ -36,7 +36,7 @@ jobs:
         working-directory: frontend
         run: npm ci
       - name: Start the throwaway test database
-        run: backend/scripts/testdb.sh up
+        run: TESTDB_PORT=auto backend/scripts/testdb.sh up >> "$GITHUB_ENV"
       - name: Backend tests
         working-directory: backend
         run: .venv/bin/pytest -q -rs --junitxml="$RUNNER_TEMP/pytest.xml"
