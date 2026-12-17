@@ -110,3 +110,12 @@ Key rotation and a forced backend recreate; restart policies with a boot-time ke
 2. G1-G4, existing cases moved; see each new gate fail for missing behavior (R1, R2 pass); commit alone.
 3. `llm.py`. 4. `deploy.sh`, `docker-compose.prod.yml`, `ci-deploy.sh`. 5. README, `docs/architecture.md`, `docs/project.md`, BACKLOG.
 6. Verify; push; open the pull request. The user does README (a)-(d) before merging, (e)-(f) after.
+
+## Review
+
+1. **medium**, Gates G4 / Done-when: the invariant "key is never in Docker's on-disk config, the backend reads it from the secret file" has no gate before merge. G4 only counts text in two YAML files; the merge, the `:?` guard and the mount are checked only by the first live deploy, after the real deploy has run. Fix: add to G4 a text check that `deploy.sh` exports `COMPOSE_FILE` listing both files and `GROQ_SECRET_FILE` before its first `docker compose` line (line-order scan), and add to README (e) a check that the backend's `.Config.Env` has `GROQ_API_KEY_FILE` and a `/run/secrets/groq_api_key` mount.
+2. **low**, Design 2 / G1 stubs: existing `stat` stub prints `ec2-user` for every call. `deploy.sh` also calls `stat -c %U .` as root. Plan says only "`stat -f` prints `${FS_TYPE:-tmpfs}`". Fix: say the stub branches on `-f`, and keeps `ec2-user` otherwise.
+3. **low**, G1: "the `docker` stub records `$COMPOSE_FILE|...`" does not say where. If it goes to `STUB_LOG`, it breaks `_steps` equality with `HAPPY_ORDER`. Fix: write it to a separate file under `STUB_STATE`; also add `"aws "` to the prefixes in `_steps`.
+4. **low**, Design 2: `umask 077` set for the rest of the script also covers later compose steps. Fix: set it in a subshell around the key write, or restore it after the `mv`.
+5. **low**, Design 2 / G1(b): a pre-existing `secret_dir` keeps its old mode. Only the file mode is gated. Fix: `chmod 700 "$secret_dir"` after `mkdir -p`, and assert `0o700` on a pre-made 0755 dir in (b).
+6. **low**, Assumption A1 / README (a): `aws --version` is checked in a login shell, but the deploy runs under SSM Run Command as root with a narrower PATH. A missing `aws` there only shows on the first deploy. Fix: run the (a) and (d) checks through an SSM Run Command (or `sudo -i env -i`-style PATH), not an interactive shell.
