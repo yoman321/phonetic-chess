@@ -6,6 +6,8 @@ _Status: draft 2026-12-16._ Asked by the user, 2026-12-16: "I want also to move 
 
 2026-12-16, "ok then use the recommend aws secret store": approves this security change and the rewrite of the `docs/project.md` invariant that begins "CI and deploy hold no secrets". GitHub, the workflow and `ci-deploy.sh` still hold none; only `deploy.sh` on the box reads the one secret, with the instance role.
 
+2026-12-16, Open question 1: told that `AmazonSSMManagedInstanceCore` lets the box read every parameter in the account, and recommended leaving it as is, the user said "Yes, go on". Option (a): accept; keep the one-ARN inline allow as written intent.
+
 ## Goal
 
 1. `GROQ_API_KEY` is plain text in the box's `backend/.env`, and `env_file` copies it into Docker's on-disk container config. A snapshot or stray read leaks a paid key.
@@ -88,15 +90,15 @@ All fast tier, `backend/tests/`.
 
 - A1. Box: Amazon Linux 2023, AWS CLI v2, `/run` on tmpfs, no swap (swap could page tmpfs to disk). README (a) checks.
 - A2. No `kms:Decrypt` grant for `alias/aws/ssm`: AWS docs (checked 2026-12-16) say "All users within the customer account have access to the default AWS managed key", with no policy settable on it.
-- A3. The ARN of a `/`-prefixed name has one slash after `parameter`. Check the Parameter Store IAM docs.
-- A4. `COMPOSE_FILE` is `:`-separated on Linux. Check Compose's environment-variables page.
+- A3. The ARN of a `/`-prefixed name has one slash after `parameter`. Checked 2026-12-16: the Parameter Store access page's examples are `arn:aws:ssm:us-east-1:111122223333:parameter/prod-*` (name right after one slash); the leading-slash case is not shown verbatim. README (d)'s read check, run with the policy in place, confirms it live.
+- A4. `COMPOSE_FILE` is `:`-separated on Linux. Checked 2026-12-16: Compose's environment-variables page, "Mac and Linux: `:` (colon)".
 - A5. Compose recreates `backend` when its env or secrets config changes. README (f) checks.
 - A6. Standard parameters cost nothing (AWS pricing, checked 2026-12-16).
-- A7. `--query Parameter.Value --output text` prints the raw value plus `\n`. Check the CLI reference.
+- A7. `--query Parameter.Value --output text` prints the raw value plus `\n`. Checked 2026-12-16: the CLI output-format page shows unquoted values on tab-delimited lines; the trailing `\n` is implied, not stated. The backend strips either way.
 
 ## Open questions
 
-1. **Security, least privilege.** `AmazonSSMManagedInstanceCore`, already attached, likely allows `ssm:GetParameter(s)` on `*` (confirm on AWS's managed-policy reference). Then the one-ARN allow narrows nothing: the box can read any parameter in the account (today only this one). Options: (a) accept (root on the box can read the key file anyway); (b) explicit `Deny` `ssm:GetParameter*` with `NotResource` the one ARN (may break SSM features); (c) a hand-kept copy of the managed policy without them. Plan builds (a) plus the inline allow unless the user picks another; the code is the same either way.
+1. **Resolved 2026-12-16: option (a), see User answers.** `AmazonSSMManagedInstanceCore` (checked on AWS's managed-policy reference, v2) allows `ssm:GetParameter` and `ssm:GetParameters` on `"*"`. Original question: `AmazonSSMManagedInstanceCore`, already attached, likely allows `ssm:GetParameter(s)` on `*` (confirm on AWS's managed-policy reference). Then the one-ARN allow narrows nothing: the box can read any parameter in the account (today only this one). Options: (a) accept (root on the box can read the key file anyway); (b) explicit `Deny` `ssm:GetParameter*` with `NotResource` the one ARN (may break SSM features); (c) a hand-kept copy of the managed policy without them. Plan builds (a) plus the inline allow unless the user picks another; the code is the same either way.
 
 ## Out of scope
 
@@ -104,7 +106,7 @@ Key rotation and a forced backend recreate; restart policies with a boot-time ke
 
 ## Order of work
 
-1. Check A3, A4, A7 and Open question 1 in AWS and Docker docs; log any plan defect.
+1. Done 2026-12-16: A3, A4, A7 and Open question 1 checked (see Assumptions, User answers).
 2. G1-G4, existing cases moved; see each new gate fail for missing behavior (R1, R2 pass); commit alone.
 3. `llm.py`. 4. `deploy.sh`, `docker-compose.prod.yml`, `ci-deploy.sh`. 5. README, `docs/architecture.md`, `docs/project.md`, BACKLOG.
 6. Verify; push; open the pull request. The user does README (a)-(d) before merging, (e)-(f) after.
