@@ -166,7 +166,8 @@ integration"` runs with none present.
 ## Environment Variables
 
 - `GROQ_API_KEY` (required) — set in `backend/.env`. Read once at import
-  (`llm.py`), so the backend must restart to pick up a change.
+  (`llm.py`), so the backend must restart to pick up a change. In production
+  a deploy that finds a new key in Parameter Store does this restart itself.
 - `GROQ_API_KEY_FILE` — production only, set by `docker-compose.prod.yml`. When
   it is set, the key is read from that file instead, and a missing or empty file
   stops the backend from starting. When it is not set, `GROQ_API_KEY` is used.
@@ -214,11 +215,17 @@ and `git merge --ff-only <tested commit>` as the clone's owner, then runs
 2. read `GROQ_API_KEY` from AWS Parameter Store into
    `/run/phonetic-chess/groq_api_key` (tmpfs, so memory only; mode 0600, root
    only), and turn on `docker-compose.prod.yml`, which mounts that file into
-   the backend. A failed or empty read stops here and changes nothing;
+   the backend. A failed or empty read stops here and changes nothing. When
+   the key differs from the file already there (or there is none), it also
+   leaves an empty marker, `recreate-pending`, in the same folder;
 3. `docker compose build` (a failed build changes nothing that is running);
 4. start `db` if it is down, without replacing it, and wait for it;
 5. apply `backend/schema.sql` (safe to re-run);
-6. `docker compose up -d`;
+6. `docker compose up -d`; then, if the marker is there,
+   `docker compose up -d --no-deps --force-recreate backend frontend` and
+   remove the marker. The backend reads the key only when it starts, and nginx
+   looks up the backend only when it starts. The marker stays after a failed
+   run, so the next deploy still recreates;
 7. health check: `GET http://127.0.0.1:8080/api/sessions/deploy-healthcheck`
    must answer `404` (nginx, backend and a database query all worked).
 
@@ -397,9 +404,8 @@ fails its `HEAD` check. Never start the stack with a bare
 has no key.
 
 **To change the key**, update the parameter, then re-run the deploy. The
-deploy writes the new key file, but a running backend keeps the old key until
-its container is recreated, which a deploy does only when the backend's image
-or settings changed. A forced recreate is in `BACKLOG.md`.
+deploy sees the new key and recreates the backend and frontend, so open games
+lose their connection for a few seconds and then reconnect. No manual restart.
 
 ## Cost & Abuse Protection
 

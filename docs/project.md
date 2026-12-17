@@ -43,7 +43,7 @@ backend/scripts/testdb.sh down
 (cd backend && .venv/bin/pytest -q -rs --junitxml="${TMPDIR:-/tmp}/pytest.xml" && .venv/bin/python scripts/check_skips.py "${TMPDIR:-/tmp}/pytest.xml")
 ```
 
-CI: `.github/workflows/ci.yml` runs the Verify commands plus the skip check on every pull request and every push to `main` (job `test`). Job `deploy` then rebuilds Docker on the EC2 box, but only on a push to `main` and only when the repository variable `DEPLOY_ENABLED` is `true`. `README.md`, Production Deployment, explains it and has the AWS setup steps.
+CI: `.github/workflows/ci.yml` runs the Verify commands plus the skip check on every pull request and every push to `main` (job `test`). Job `deploy` then rebuilds Docker on the EC2 box (and force-recreates `backend` and `frontend` when the Groq key in Parameter Store changed since the last successful recreate, tracked by an empty `recreate-pending` file on tmpfs), but only on a push to `main` and only when the repository variable `DEPLOY_ENABLED` is `true`. `README.md`, Production Deployment, explains it and has the AWS setup steps.
 
 Dev server and database (allowed without asking):
 
