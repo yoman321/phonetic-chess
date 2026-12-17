@@ -30,7 +30,7 @@ def expected_commands(box_dir, sha):
         "o=$(stat -c %U .)",
         'sudo -u "$o" -H git fetch origin main',
         f'sudo -u "$o" -H git merge --ff-only {sha}',
-        f"sh scripts/deploy.sh {sha}",
+        f"AWS_REGION='us-east-1' sh scripts/deploy.sh {sha}",
     ]
 
 
@@ -168,7 +168,8 @@ def box_lines(runner, tmp_path):
     box = tmp_path / "boxrepo"
     (box / "scripts").mkdir(parents=True)
     deploy = box / "scripts" / "deploy.sh"
-    deploy.write_text('printf "deploy.sh %s\\n" "$*" >> "$STUB_LOG"\n')
+    deploy.write_text(
+        'printf "deploy.sh %s region=%s\\n" "$*" "${AWS_REGION:-}" >> "$STUB_LOG"\n')
     result = _run(runner, DEPLOY_DIR=str(box))
     assert result.returncode == 0, result.stdout + result.stderr
     params = json.loads((stubs.state / "params.json").read_text())
@@ -197,7 +198,7 @@ def test_box_takes_lock_then_fetches_merges_and_runs_new_deploy(box_lines):
         "flock -n 9",
         "sudo -u ec2-user -H git fetch origin main",
         f"sudo -u ec2-user -H git merge --ff-only {SHA}",
-        f"deploy.sh {SHA}",
+        f"deploy.sh {SHA} region=us-east-1",
     ]
 
 
