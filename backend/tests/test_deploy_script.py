@@ -34,13 +34,19 @@ PG_READY = "docker compose exec -T db pg_isready -U phonetic -d phonetic_chess"
 STEP_SCHEMA = ("docker compose exec -T db psql -U phonetic -d phonetic_chess"
                " -v ON_ERROR_STOP=1 -q -f -")
 STEP_UP = "docker compose up -d"
+STEP_RECREATE = "docker compose up -d --no-deps --force-recreate backend frontend"
 STEP_HEALTH = ("curl -s -o /dev/null -w %{http_code} --max-time 5"
                " http://127.0.0.1:8080/api/sessions/deploy-healthcheck")
 PS = "docker compose ps"
 
+# HAPPY_ORDER: the key on the box is already the one in Parameter Store.
+# HAPPY_ORDER_FIRST: no key file yet (the fixture's default), so the deploy
+# also recreates backend and frontend (plans/key-change-restart.md).
 HAPPY_ORDER = [STEP_REV, STEP_AWS, STEP_BUILD, STEP_DB, PG_READY, STEP_SCHEMA, STEP_UP,
                STEP_HEALTH]
-STEPS = [STEP_REV, STEP_AWS, STEP_BUILD, STEP_DB, STEP_SCHEMA, STEP_UP]
+HAPPY_ORDER_FIRST = [STEP_REV, STEP_AWS, STEP_BUILD, STEP_DB, PG_READY, STEP_SCHEMA,
+                     STEP_UP, STEP_RECREATE, STEP_HEALTH]
+STEPS = [STEP_REV, STEP_AWS, STEP_BUILD, STEP_DB, STEP_SCHEMA, STEP_UP, STEP_RECREATE]
 
 
 @pytest.fixture
@@ -114,7 +120,7 @@ def _steps(box):
 def test_happy_path_runs_every_step_in_order(box):
     result = _run(box, SHA)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert _steps(box) == HAPPY_ORDER
+    assert _steps(box) == HAPPY_ORDER_FIRST
     assert len(box["stubs"].calls(PG_READY)) == 1
     assert len(box["stubs"].calls("curl ")) == 1
     psql_stdin = (box["stubs"].state / "psql-stdin").read_text()
@@ -127,7 +133,7 @@ def test_stops_at_the_first_failing_step(box, failing):
     assert result.returncode != 0
     ran = _steps(box)
     assert failing in ran
-    later = HAPPY_ORDER[HAPPY_ORDER.index(failing) + 1:]
+    later = HAPPY_ORDER_FIRST[HAPPY_ORDER_FIRST.index(failing) + 1:]
     for step in later:
         assert step not in ran[ran.index(failing) + 1:], step
 
@@ -274,3 +280,90 @@ def test_script_text_never_holds_the_key_in_a_variable_or_cats_it():
     assert [ln for ln in lines if "$(" in ln and "get-parameter" in ln] == []
     assert [ln for ln in lines
             if re.search(r"\bcat\b", ln) and "groq_api_key" in ln] == []
+
+
+# --- plans/key-change-restart.md: recreate the backend when the key changes ---
+
+PENDING = "recreate-pending"
+
+
+def _pending(box):
+    return box["secret_dir"] / PENDING
+
+
+def _same_key(box):
+    d = box["secret_dir"]
+    d.mkdir(parents=True)
+    d.chmod(0o700)
+    _key_file(box).write_bytes(f"{PSTORE_SECRET}\n".encode())
+    _key_file(box).chmod(0o600)
+
+
+def _new_run(box):
+    box["stubs"].log.write_text("")
+
+
+def test_g1_no_old_key_recreates_once_in_order(box):
+    result = _run(box, SHA)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(box["stubs"].calls(STEP_RECREATE)) == 1
+    assert _steps(box) == HAPPY_ORDER_FIRST
+    assert not _pending(box).exists()
+    assert os.listdir(box["secret_dir"]) == ["groq_api_key"]
+
+
+def test_g2_changed_key_recreates_between_up_and_health_check(box):
+    _old_key(box)
+    result = _run(box, SHA)
+    assert result.returncode == 0, result.stdout + result.stderr
+    ran = _steps(box)
+    assert ran.count(STEP_RECREATE) == 1
+    assert ran.index(STEP_UP) < ran.index(STEP_RECREATE) < ran.index(STEP_HEALTH)
+    assert len(box["stubs"].calls("curl ")) == 1
+    assert result.stdout.count("deploy: the key changed") == 1
+
+
+def test_g3_failed_recreate_stops_before_health_check_and_keeps_marker(box):
+    result = _run(box, SHA, FAIL_MATCH=STEP_RECREATE)
+    assert result.returncode == 1
+    assert "deploy: backend recreate failed" in result.stdout
+    assert box["stubs"].calls("curl ") == []
+    assert len(box["stubs"].calls(PS)) == 1
+    assert _pending(box).exists()
+
+
+def test_g4_marker_survives_a_failed_build(box):
+    first = _run(box, SHA, FAIL_MATCH=STEP_BUILD)
+    assert first.returncode != 0
+    assert box["stubs"].calls(STEP_RECREATE) == []
+    _new_run(box)
+    second = _run(box, SHA)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert len(box["stubs"].calls(STEP_RECREATE)) == 1
+    assert not _pending(box).exists()
+
+
+def test_g5_marker_survives_a_failed_recreate(box):
+    first = _run(box, SHA, FAIL_MATCH=STEP_RECREATE)
+    assert first.returncode == 1
+    _new_run(box)
+    second = _run(box, SHA)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert len(box["stubs"].calls(STEP_RECREATE)) == 1
+    assert len(box["stubs"].calls("curl ")) == 1
+    assert not _pending(box).exists()
+
+
+def test_r1_same_key_no_marker_does_not_recreate(box):
+    _same_key(box)
+    result = _run(box, SHA)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert box["stubs"].calls(STEP_RECREATE) == []
+    assert _steps(box) == HAPPY_ORDER
+    assert "deploy: the key changed" not in result.stdout
+
+
+def test_r2_no_line_puts_the_key_file_in_a_substitution():
+    assert DEPLOY.is_file(), f"missing {DEPLOY}"
+    assert [ln for ln in script_lines(DEPLOY)
+            if "$(" in ln and "groq_api_key" in ln] == []
