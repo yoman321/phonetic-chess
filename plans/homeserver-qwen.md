@@ -526,3 +526,58 @@ DISPUTE invariants #7: `down -v` is limited to project `phonetic-chess-dev`, a v
 12. SAME AS gates 4 and 3.
 - DISPUTE invariants #7: **settled.** Low, not Stop-and-ask: the volume belongs to this feature. The `volume ls` check is still taken (invariants 7).
 - DISPUTE invariants #6: **settled.** Agreed: one line in the PR and in `docs/architecture.md` (invariants 6).
+
+## Review round 3
+
+_Merged by the main session from three lens files (changed parts only). Last grading round._
+
+### invariants
+
+Round-2 invariants findings 1-10 and the applied scope/gates items that touch invariants (3 adapted clauses, `-h` health, `migrate:` depends_on, `homeserver` role word, CI-blind name half, R3 guard wording, reworded private-network text) checked in the plan body: all landed.
+
+1. **medium.** Gate G7, last-but-two clause ("in non-test `backend/` (outside `tests/`), 0 lines with `logger.` or `print(` contain `DATABASE_URL`, `LLM_API_KEY`, `DB_PASSWORD` or `api_key`"). The Verify recipe (Design 6) builds the venv inside the container at `/repo/backend/.venv`, so the walk reaches `site-packages` (the `openai` SDK has `logger.` lines and `api_key` words). The gate then fails for the wrong reason, or the builder narrows it late. R3 already skips `.venv`, `node_modules`, `__pycache__`, `.pytest_cache`, `dist`, but G7 does not say so. Fix: G7 scans only `*.py` files in `backend/` and skips `tests/`, `.venv`, `__pycache__`, `.benchmark-results`, `vendor/`; state the same skip list as R3.
+
+3. **medium.** (from scope #1) Design 4 invariant rewrite 2 says "Nothing is reachable beyond localhost" and Open questions says the same, but `backend` joins the shared `llm` network, so its unauthenticated API is reachable from other stacks on that network. AGENTS Stop-and-ask lists "anything that makes the API reachable beyond localhost". I missed this. Fix: as scope #1 (reword to "No host port is published beyond `127.0.0.1`", log the network join in the PR body for the user to confirm).
+
+4. **low.** (from scope #2) The kept "prints environment/.env/compose config/logs" clause is gated only for `ci.yml` (G5). Docs are not gated. Fix: say docs are review-checked only, or scan fenced code blocks.
+
+5. **low.** (from gates #2, extends my 1) G7's log-call check is line-based; multi-line `logger.info(\n ..., LLM_API_KEY)` passes. Fix: walk the call's parens or word it as single-line only.
+
+6. **low.** (from gates #3) R3 skips `*.svg` for the name needles too, so a needle in `og-image.svg` is missed. Fix: skip `*.svg` for the IPv4 check only.
+
+SAME AS gates #1 (high, not on my lens but it weakens the stale-secret-name invariant checks): G6 drops `#` lines, so Groq/AWS names left in comments and Markdown headings pass. Agree; fix: G6 counts raw text.
+SAME AS gates #4: C3 needs a pass rule per pattern. Agree, low.
+
+2. **low.** Design 4 new invariant 2, last sentence ("In CI, R3 checks the address part only"). R3 also checks `tailscale` and `\.ts\.net` in CI (those are not env needles), so the sentence understates the CI check and the "checked only on homeserver" claim could be read as covering them. Fix: reword to "In CI, R3 checks addresses and the private-network words only; the SSH-alias and admin-name part is checked only where `PRIVACY_EXTRA_NEEDLES` is set."
+
+### gates
+
+Round-2 gates findings 1-12 checked in the plan body: all landed (private-network wording, one-line `migrate.command`, drop-comments-then-slice order, R3 reading rules, `depends_on` order asserts, G2 monkeypatch, `ps -a`, `tmpfs`, `networks: !reset {}`, G7 log and `api_key=LLM_API_KEY` asserts). Changed gates checked: fail today (G1-G7: no `compose.yaml`, Groq names, 2 jobs), pass after, numbers checkable, no git/psql/YAML lib/network needed, `REPO_ROOT` works at `/repo` and on the runner. R1 matches `llm.py:97-117`. Findings below.
+
+1. **high.** Text rules above G1 versus G6 (and G7's `.env.example` / `llm.py` reads). "Lines whose first non-blank character is `#` are dropped first" applies to G3-G7. G6 is a stale-name gate, and most stale names sit in `#` lines: `.env.example:6,8,9` (`docker-compose.yml`, Groq key), `llm.py` Groq comments (`llm.py:9-29`, lines Design 3 says to rewrite), `backend/scripts/testdb.sh` header, `ci.yml:1-2,57-58` (AWS), and every Markdown heading in `README.md` and `docs/` (`# ...`, e.g. an "AWS setup" heading). With comments dropped, G6 passes with all of those left in place. Round-1 decision 17 was meant to catch exactly these. G6 would also pass today for `.env.example` and for the ci.yml header. Fix: exempt G6 from the comment rule (count over raw text), and say so in the text rules ("G3-G5 and G7"). The G6 test file's own words are safe: it lives in `backend/tests/`, outside G6's scan. The planned `compose*.yaml` header must then avoid the six words, which Design 1 already does for ports.
+
+2. **low.** G7 log-call check. "0 `logger.`/`print(` lines name `DATABASE_URL`, `LLM_API_KEY`, `DB_PASSWORD` or `api_key`" is line-based. Every `logger.info(` in `llm.py` (356, 381, 400, 411, 526, 532) and `sessions_ops.py` (213, 264, 285, 305) puts its arguments on the next lines, so `logger.info(\n "...", LLM_API_KEY)` passes. The plan admits it is a guard ("0 today"), but states it as the invariant's gate. Fix: scan the full text of each call, from `logger.` or `print(` to the matching `)` (a paren-depth walk, 10 lines of Python), or word it as "single-line calls only; review covers the rest".
+
+3. **low.** R3 skips every `*.svg` for the name needles as well as the IPs. The skip exists only because `icons.svg` path data looks like IPv4s. A needle (admin name, SSH alias) in an SVG, such as `og-image.svg`'s `<text>` line, is never found, and that file is the one Design 4 edits. Fix: apply the `*.svg` skip to the IPv4 check only; scan SVGs for the needles and `tailscale`/`.ts.net`.
+
+5. **medium.** (from invariants #1) G7 log-call scan walks "non-test `backend/`". The Verify recipe makes the venv at `/repo/backend/.venv`, so an unbounded walk reads `site-packages` (SDK `logger.` lines, `api_key` words) and fails for the wrong reason, or gets narrowed late. Fix: scan only `*.py` under `backend/`, skipping `tests/`, `.venv`, `__pycache__`, `.benchmark-results`, `vendor/`, the same skips as R3. Combine with my 2 (whole-call scan).
+
+SAME AS invariants #2: the CI sentence in new invariant 2 should name the `tailscale`/`.ts.net` words as CI-checked (adds to my 3: the SVG skip is a second hole in the name check).
+SAME AS scope #2 (in part): the kept "prints environment ..." clause is gated only in `ci.yml` (G5). For README and `docs/project.md` either say review-checked, or gate fenced blocks; with my 1, a fence gate must drop `#` lines inside the fence.
+No dispute with scope #1 (not my lens; no gate depends on it).
+
+4. **low.** C3. "Only the allowed IPs may appear" gives no pass rule for the other six patterns, and the `(api[_-]?key|password|token)\s*[:=]\s*[A-Za-z0-9_-]{12,}` pattern will match legitimate added test lines (for example sentinel assignments in G1/G7). Fix: say the expected result is "0 hits except those listed and explained in the PR body", and paste the count per pattern.
+
+### scope
+
+Checked: every applied round-2 decision (invariants 1-9, gates 2-6, scope 1-7) is in the plan body. Compose 2.40 shape runs: `deploy-app` (`/usr/local/sbin/deploy-app:27-47`) accepts it (frontend `host_ip` 127.0.0.1, `expose` is not `ports`), it matches `~/templates/client-compose.yaml`, and the `projects.conf` row matches the field order in the pipeline README. 0 high, 1 medium, 1 low.
+
+Cross-check (after reading the invariants and gates files): no DISPUTE. SAME AS invariants #1 and #2 and gates #1-#4 are not in my list; I accept them. Additions they made me see:
+
+- gates #1 (high) confirmed against the plan text: the comment rule is listed for "G3-G7" (line 123), and the stale Groq/AWS/`docker-compose` names sit in `#` lines (`.env.example`, `llm.py` comments, `ci.yml:1-2,57-58`). G6 then passes with them left in place. This also weakens my 2: any docs-side print rule built on the same text rules would skip `#` lines too, so fix 2 must say "fenced code blocks" counted over raw text.
+- gates #4 (C3 pass rule) bears on my 1: the `llm` join and any new IP-like or key-like line need an explained-in-PR rule, so "expected result" for C3 must be stated.
+- invariants #2 and gates #3 agree with the plan's claim that the name half is homeserver-only; the plan should not call R3 a full guard for SVGs (`og-image.svg` is the file edited).
+
+1. **medium.** Design 1 `backend` (`networks: [default, llm]`), Design 4 invariant rewrite 2 (line 76: "Nothing is reachable beyond localhost"), and "Open questions" (line 170: "nothing reachable beyond localhost"). The template says every client `web` service joins the shared `llm` network (`client-compose.yaml:10,26`). Joining makes `backend:5001` reachable from every other container on that network, with no auth on the API. AGENTS "Stop and ask" lists "anything that makes the API reachable beyond localhost". The plan decides this alone and writes an invariant sentence that is false as worded. Fix: reword the invariant to "No host port is published beyond `127.0.0.1`" and drop "Nothing is reachable beyond localhost" from line 170; list the `llm` network join in the PR body as an assumption the user confirms (the template prescribes the join, but the plan should say the API is visible to the other stacks on that network). Alternative if the user refuses: no change to the stack can avoid it, since the LLM URL is only reachable through that network.
+
+2. **low.** Design 4 rewrite 3, the kept clause "No script, CI step or documented command in the repo prints environment, `.env`, compose config with secrets filled in, or container logs". Only `ci.yml` is gated (G5: 0 `printenv`, `compose config`, `compose logs`). `README.md` and `docs/project.md` are not scanned, and cannot be by plain word count because the invariant text itself holds those words. Fix: say in the invariant (and PR body) that for docs the clause is review-checked only, or gate it on fenced code blocks of `README.md` and `docs/project.md` (0 `compose config`, `compose logs`, `printenv` inside ``` fences).
