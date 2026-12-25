@@ -98,12 +98,12 @@ def _explain_reply(intent="an intent", rationale="a rationale"):
 
 
 def _connection_error():
-    return APIConnectionError(request=httpx.Request("POST", llm.GROQ_BASE_URL))
+    return APIConnectionError(request=httpx.Request("POST", llm.LLM_BASE_URL))
 
 
 def _status_error(status):
     """What the SDK raises once its own retries are spent on an HTTP error."""
-    request = httpx.Request("POST", llm.GROQ_BASE_URL)
+    request = httpx.Request("POST", llm.LLM_BASE_URL)
     response = httpx.Response(status, request=request)
     return APIStatusError(f"Error code: {status}", response=response, body=None)
 
