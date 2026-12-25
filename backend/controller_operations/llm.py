@@ -25,9 +25,10 @@ LLM_TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "30"))
 # the previous provider.
 LLM_REASONING_EFFORT = os.environ.get("LLM_REASONING_EFFORT", "off")
 # The output ceiling is declared so a runaway reply cannot hold a server slot
-# that other apps share. Measured replies run 84-102 visible tokens, and 400
-# was verified over 10 moves with no truncation
-# (plans/llm-token-optimization/09-model-and-max-tokens.md).
+# that other apps share. On the previous model, replies ran 84-102 visible
+# tokens and 400 was verified over 10 moves with no truncation
+# (plans/llm-token-optimization/09-model-and-max-tokens.md). Not yet measured
+# over many moves on qwen4-35b-a3b; thinking is off, so the reply is the output.
 # A truncated reply is invalid JSON and burns all LLM_MAX_RETRIES attempts.
 LLM_MAX_TOKENS = int(os.environ.get("LLM_MAX_TOKENS", "400"))
 LLM_MAX_RETRIES = min(int(os.environ.get("LLM_MAX_RETRIES", "3")), 3)

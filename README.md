@@ -290,4 +290,6 @@ The move-prompt benchmark's judge CLI is the one paid call left (see Benchmarks)
 - **App-level rate limiting** (Flask-Limiter) is the recommended next hardening
   step to cap game creation and LLM calls.
 - The backend API has no auth. It has no host port; inside homeserver, the stack
-  and other containers on the shared `llm` Docker network can reach it.
+  and other containers on the shared `llm` Docker network can reach it. Its name
+  there is `backend`: another stack must not join `llm` with a service of that
+  name, or the two names would clash in Docker's DNS.
