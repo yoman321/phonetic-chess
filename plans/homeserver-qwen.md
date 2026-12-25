@@ -369,3 +369,108 @@ DISPUTE scope #8: `10.0.2.2:55432` reaching a host-loopback port from a dev cont
 - DISPUTE invariants #11: **scope upheld.** A4 was already logged; no severity raise, only the PR repeat.
 - DISPUTE gates #7: **upheld**, as under invariants.
 - DISPUTE gates #3 (partly): both fixes taken (gates 3).
+
+## Review round 2
+
+_Merged by the main session from three lens files (changed parts only)._
+
+### invariants
+
+Round-1 invariants findings 1-17 checked in the plan body: all landed (healthcheck `-h`, `install -d -o apps`, `-1`, restart lines, 3 x `${DB_PASSWORD:?`, scoped invariants, dropped clauses listed, services slice rule, comment rule, G6/G7 scope, R3 env needles). Open items:
+
+1. **medium.** Design 4, new invariant 2 against the plan's own text. The invariant says git never holds "a hostname ... for the box". The plan, branch name and `handoff.md` (7 hits today) use the bare word `homeserver`. R3 and C3 do not needle it, so the rule and the gate disagree. Fix: add to the invariant: "the bare word `homeserver` (a role name that does not resolve) is allowed; any FQDN, tailnet name, SSH alias or admin user name is not".
+
+2. **medium.** Design 6 and R3: the admin-user and SSH-alias half of the public-repo invariant has no gate in CI. There `PRIVACY_EXTRA_NEEDLES` is unset, so R3 checks IPs and `tailscale` only, and a later PR can leak the names with CI green. Fix: state in the invariant that this half is checked only on the homeserver Verify and C3 runs, and put the same line in `handoff.md` and the PR body. Do not call it gated.
+
+3. **low.** G3: `condition: service_completed_successfully` is asserted "in backend", not under `depends_on: migrate:`. A backend waiting on another service passes. Fix: assert the string sits inside the `migrate:` entry of backend's `depends_on`.
+
+4. **low.** G7 and the secrets invariant: nothing keeps `LLM_API_KEY`, `DB_PASSWORD` or `DATABASE_URL` (holds the password; read at `backend/db.py:19`) out of log calls. Fix: add to G7 that no `logger.*` or `print(` line in non-test `backend/` contains `DATABASE_URL`, `LLM_API_KEY`, `DB_PASSWORD` or `api_key`; or say the rule is review-checked only.
+
+5. **low.** G7 "exactly 1 line contains `api_key`" depends on how `OpenAI(...)` is wrapped (`llm.py:59` is its own line today, so it holds, but a re-format breaks it). Fix: word it as "the one `api_key=LLM_API_KEY` argument", and keep the count on that exact string.
+
+6. **low.** Design 3 changes the `LLM_REASONING_EFFORT` default from `none` to `off`. `llm_calls.reasoning_effort` is `NOT NULL` text, no CHECK (`schema.sql:84`), so old rows say `none` and new rows `off`. No break, but not stated. Fix: one line in the PR body and `docs/architecture.md`: old rows keep `none`, no backfill (matches "never backfilled").
+
+8. **medium.** (from gates #1) The invariant text in Design 4 contains the word `tailscale`, and R3 asserts 0 of it in every file except `plans/` and itself, `docs/project.md` included. Copying the invariant as written makes R3 fail on the PR's own docs. Fix: reword to "a private-network name for the box" in the invariant text. Also folds into my 1.
+
+9. **low.** (from scope #6) R3 guards a new invariant but sits under "pass before and after". The tree today holds only allowed IPs, so R3 passes before the work exists; it is not a failing-first gate (AGENTS, Tests first). Fix: say in the plan that R3 is a guard for later commits and C3 is the failing-first proof; keep R3 out of the "seen failing first" count.
+
+10. **low.** (from gates #4) R3 reading details can make the privacy gate fail or false-hit: non-UTF-8 files, `.git` as a file in a worktree, IPv4 regex without boundaries (`1.2.3.4.5` hits), `BACKLOG.md` gitignored so absent in CI. Fix: as gates #4.
+
+SAME AS gates #5 = my 3 (backend `depends_on` must name `migrate:`).
+
+DISPUTE scope #3 (severity): the old CI/deploy invariant names Parameter Store and AWS, and the user approved rewriting invariants that name them, so rewriting that whole invariant, with each dropped clause listed, is inside the approval. Keep it low. Fix still cheap: keep one sentence "No script or CI step in the repo prints environment, compose config, container logs or `.env`", which costs nothing and removes the doubt.
+
+No overlap with gates #2, #3, #6, #7 or scope #1, #2, #4, #5, #7 on my lens; none of them breaks an invariant.
+
+7. **low.** C2 `down -v` deletes data (Stop-and-ask: "deleting data"). The plan limits it to the new throwaway project `phonetic-chess-dev`. Fix: run and paste `docker volume ls` for that project first; run `down -v` only if the volume came from this feature's own earlier dev run.
+
+### gates
+
+Round-1 gates findings all landed in the plan body (healthcheck `-h`, `-1`, service slice, comment rule, G7, R1 fast tier, `/repo` mount, `restart:`, 3 x `${DB_PASSWORD:?`, `dockerfile: db.Dockerfile`, four-absence test, G5 flips, C1 apps-config check). Checked: G1, G2, G3, G4, G5, G6, G7 fail today for missing behavior (G1: `hasattr` on the 3 Groq names and the defaults; G2: `extra_body` today is `{"reasoning_effort": "none", "reasoning_format": "hidden"}`, `llm.py:327-330, 505-508`; G3/G4/G7: no `compose.yaml`, `.env.example` line is `GROQ_API_KEY=gsk_replace_me`; G5: jobs are `["test","deploy"]`, 4 `uses:`; G6: `docker-compose.yml`, `scripts/deploy.sh`, `test_groq_key_file.py` exist). R1-R4 pass today by design. None needs git, psql, a YAML library or the network; all read files via `REPO_ROOT` (`stub_bin.py`), which works at `/repo` and in Actions. Findings below.
+
+1. **medium.** Design 4 "New invariants" bullet 2 versus R3. The invariant text to be written into `docs/project.md` says "a hostname or Tailscale name for the box". R3 asserts 0 matches of `tailscale` in every file except `plans/` and its own file, and `docs/project.md` is neither. If the builder copies the invariant as written (the plan's own wording), R3 fails on the PR's own docs, and the only way to green is to relax R3 or reword late, after the plan froze. Evidence: plan line 82 (the invariant) against line 134 (R3). Fix: reword the invariant in the plan to avoid the word ("a private-network name for the box"), or list `docs/project.md` as exempt from the word needles in R3. Prefer the reword; it keeps R3 simple.
+
+2. **medium.** G3 `migrate` assertions versus Design 2. G3 matches `-1` as a bare word (`(?<!\S)-1(?!\S)`) and the substring `-f /docker-entrypoint-initdb.d/01-schema.sql`. Both hold only if `command:` is a plain string. In the flow-list form (`["psql", "-h", "db", ..., "-1", "-f", "/docker-..."]`) `-1` is preceded by `"` and the `-f ... path` substring never appears, so a correct file fails G3 and the builder will loosen the regex. Design 2 gives the command only as a shell string and never says which compose form. Fix: in Design 1 or 2 say `migrate.command` is a single-line plain string (Compose splits it shell-style), and have G3 read the value after `command:` on that line.
+
+3. **low.** Text rules above G1. "Lines starting with `#` are dropped before counting" and "slice from `^services:$` to the next line matching `^\S`" do not say which comes first. A column-0 comment between two services matches `^\S` and cuts the slice short, so `frontend` goes missing from "services are exactly [...]". Fix: state "drop comment lines first, then slice".
+
+4. **low.** R3 file reading. (a) Only `*.png` and `*.svg` are skipped as binary; any other non-UTF-8 file (an `.ico`, a font, a fixture, `backend/.benchmark-results/`, which is gitignored) raises `UnicodeDecodeError`. Today the tree has only `hero.png`, `og-image.png`, but the gate should not break on the next asset. (b) In a git worktree `.git` is a file, not a directory; skipping dirs named `.git` still reads it. (c) The IPv4 regex needs boundaries, `(?<![\d.])...(?![\d.])`, or `10.0.2.2` matches inside `110.0.2.25` and version strings like `1.2.3.4.5` produce false hits. (d) `BACKLOG.md` is gitignored (`.gitignore:34`), so in CI it does not exist, and round-1 decision 11 ("R3 covers BACKLOG.md") holds only on homeserver. The same fact means the `og-image.png` follow-up in Design 4 and "Out of scope" never reaches the PR. Fix: open files with `errors="ignore"` (or skip on decode error and count skips), skip any entry named `.git`, add the boundaries, and put the `og-image.png` follow-up in `handoff.md` as well.
+
+5. **low.** G3 `depends_on` check. "`backend` has `condition: service_completed_successfully`" does not say it sits under `migrate:`. A file with that condition under `db:` or any other key passes, and the invariant "`migrate` runs before the backend starts" is then unasserted. Fix: assert the two lines `migrate:` and `condition: service_completed_successfully` appear in that order inside the `backend` block's `depends_on`, and `db:` with `condition: service_healthy` inside `migrate`'s.
+
+6. **low.** G2 compares call kwargs with literals (`"off"`, `400`, `"qwen4-35b-a3b"`) but the module reads `LLM_*` from the pytest process env at import. A shell or CI step that exports `LLM_MODEL`, `LLM_MAX_TOKENS` or `LLM_REASONING_EFFORT` fails G2 for the wrong reason. G1 already proves the defaults in a scrubbed subprocess. Fix: G2 sets the three constants with `monkeypatch.setattr` to the literals before the calls, and G1 keeps the default check.
+
+7. **low.** R4 and "`-1` is safe". R4 runs `schema.sql` twice through psycopg on an autocommit connection. That shows the file contains no statement that refuses a transaction block (confirmed: the only `BEGIN`, `schema.sql:67`, is inside a `$$` function body), but it does not run `psql -1 -f` or `migrate`. The invariant "`migrate` applies `schema.sql` on every deploy" is proven by C2 (manual, not frozen) and by G3 strings only. Accepted since the test image has no `psql`; the PR body must show C2's two `migrate` exit codes (the plan says so). No change needed beyond keeping C2's output mandatory.
+
+#### Cross-check additions (after reading the invariants and scope files)
+
+8. **low** (from invariants #4). G7 keeps secret names out of the frontend and limits `api_key` in `llm.py`, but nothing gates log calls. `DATABASE_URL` holds the password and `db.py` reads it. Fix: add to G7 that no `logger.*` or `print(` line in non-test `backend/` contains `DATABASE_URL`, `LLM_API_KEY`, `DB_PASSWORD` or `api_key`; or the plan says that rule is review-checked only.
+
+9. **low** (from invariants #5, tightens G7). "Exactly 1 line contains `api_key`" depends on how `OpenAI(...)` is wrapped. Fix: count the exact string `api_key=LLM_API_KEY` (once) instead of the bare word.
+
+10. **low** (from scope #2). C2 and admin step 7 say "`migrate` exited 0" from `compose ps`. Plain `ps` hides exited containers, so neither the README claim nor C2's check can be read that way. Fix: C2 pastes `ps -a`; step 7 uses `ps -a`. This also makes the "second `up -d` re-runs `migrate`" check readable.
+
+11. **low** (from scope #5). `migrate` is built from the postgres image, which declares a data `VOLUME`; each recreate leaves an anonymous volume. Fix: add `tmpfs: [/var/lib/postgresql/data]` to `migrate` and assert 1 `tmpfs:` under `migrate` in G3, or log it as a known cost.
+
+12. **low** (from scope #7). G4 already asserts 0 `external:` and `networks: !override [default]`, but the plan leaves the top-level `llm` removal form open. Fix: name `networks: !reset {}` (or the form C1 proves) in Design 1 so G4's text asserts have one form to match.
+
+SAME AS invariants #3: my 5.
+SAME AS invariants #2 (partly): R3 cannot check the admin-user and SSH-alias needles in CI. Agree; the plan must not call that half gated. Add to my 4(d) that R3's needle half is homeserver-only.
+DISPUTE scope #6: the plan already files R3 under "Regression checks (pass before and after)" and "Done when" counts only G1-G7 as failing-first, so the plan does not call it a failing-first gate. Agree C3 is the failing-first proof; at most a one-line wording fix, not a finding. Severity stays low.
+Not gates, no comment: invariants #1, #6, #7; scope #1, #3, #4.
+
+### scope
+
+Round-1 findings checked against the plan body: all "Applied" items landed (healthcheck `-h`, `install -d -o apps`, restart policies, `-1`, G3/G4 slicing and counts, og tags and SVG line, G6 scope, R1 fast tier, `PRIVACY_EXTRA_NEEDLES`, dropped-clause list, C1/C2 additions). The plan text holds no admin user name or SSH alias. Compose shape passes `deploy-app`'s port check (frontend gives `host_ip` 127.0.0.1; `expose` is not `ports`) and follows the template. 0 high, 3 medium, 4 low.
+
+1. **medium.** Design 5 steps 1-4, admin order. `deploy-app` (`/usr/local/sbin/deploy-app:21-27`) does `git checkout --detach origin/main` and then needs `compose.yaml` in the folder. Until this branch is merged, `main` has no `compose.yaml`. Step 1 clones `main`, so step 4 fails with "No .../compose.yaml". The plan says deploy happens "after the user merges" only in the Goal. Fix: say in Design 5 and README that steps 1-5 run after the merge, or that step 4 is `sudo deploy-app phonetic-chess <branch>` to try it earlier. Put step 5 (`projects.conf`) after step 4 succeeds, as now.
+
+2. **medium.** Design 5 step 7 and C2/C1 wording. The checklist says `deploy-app`'s `compose ps` shows "`migrate` exited 0". `deploy-app` ends with `docker compose ps` (line 48) with no `-a`, and Compose `ps` hides exited containers by default. `migrate` never shows there, so the admin cannot read that check from `deploy-app`'s output. Fix: step 7 says to run `sudo -u apps -H docker compose -f /home/apps/stacks/phonetic-chess/compose.yaml ps -a` (or `cd` there first), and expects `migrate` Exited (0). Have C2 paste both `ps` and `ps -a` so the README claim is proven on dev.
+
+3. **medium.** Design 4, invariant rewrite 3 (CI/deploy), dropped clauses. The user approved rewriting invariants that name AWS, Caddy, 8080, Parameter Store or Groq. "Never reads, prints or changes `backend/.env`" and "never prints environment, compose config or container logs" name none of those. Dropping them is a change to an invariant the approval may not cover (AGENTS, Stop and ask: Invariants). The plan decides it alone and only lists it in the PR. Fix: keep both as one sentence about any script or CI step in the repo (for example "No script or CI step in the repo prints environment, compose config, container logs or `.env`"), or raise them to the user as an explicit question before build. The "one deploy at a time", "off until `DEPLOY_ENABLED`" and Parameter Store clauses are fine to drop as listed.
+
+4. **low.** Design 1, A2/A1. Only 8091 is checked for a free port (A1). 8090 on the apps side is fixed in the file and in `projects.conf`, and nothing checks that no other client stack holds it. A clash makes `frontend` fail to start after `migrate` has run. Fix: add to admin step 4 (or a step 0) `ss -ltn | grep ':8090 '` must print nothing; say that other stacks must not use 8090.
+
+5. **low.** Design 2, `migrate` built from `db.Dockerfile`. That image is the postgres image, which declares `VOLUME /var/lib/postgresql/data`. Each `migrate` container gets an anonymous volume, outside `/data/clients`, and a schema edit (image rebuild, container recreate) leaves the old one behind. Fix: add `tmpfs: [/var/lib/postgresql/data]` to `migrate` (assert one `tmpfs:` under `migrate` in G3), or note it as a known cost.
+
+6. **low.** Gates, R3 and new invariant 2 (public repo). R3 is filed under "pass before and after". A grep of the tree today finds only 127.0.0.1, 0.0.0.0 (and path data in `*.svg`, which R3 skips), so R3 passes before the work exists. The invariant is new, so AGENTS ("A gate that passes before the work exists is not a gate") applies. In CI it is also blind to its main needles, because `PRIVACY_EXTRA_NEEDLES` is unset there. Fix: say plainly in the plan that R3 is a guard for later commits, not a failing-first gate; the failing-first proof of this goal is C3 on the diff. Do not count it toward "G1-G7 seen failing first".
+
+0. Cross-check additions are numbered 8-12 at the end.
+
+7. **low.** Design 1, `compose.dev.yaml`. "The build picks the tag form that C1 proves" leaves the top-level `llm` removal undecided, while G4 already asserts 0 `external:` and `networks: !override [default]`. On Compose 2.40 `networks: !reset {}` at top level of the override is the plain form. Fix: name the form in the plan now (`!reset` on the top-level `networks`), and keep C1 as the proof; if it fails, the builder logs a decision instead of switching silently.
+
+#### Cross-check (after reading the invariants and gates files)
+
+8. **medium** (from gates #1). Design 4 new invariant 2 says git never holds "a hostname or Tailscale name for the box", and R3 asserts 0 `tailscale` in every file but `plans/` and itself. `docs/project.md` will hold the invariant text, so R3 fails on the PR's own docs. Fix: reword the invariant ("a private-network name for the box") so the word never enters `docs/project.md`.
+
+9. **medium** (from gates #2). G3 reads `-1` and `-f /docker-entrypoint-initdb.d/01-schema.sql` as text. That holds only if `migrate.command` is a one-line plain string. Design 2 does not say the form. Fix: Design 2 states `command` is a single-line string; G3 reads the value after `command:`.
+
+10. **medium** (from invariants #1, #2). The public-repo invariant is wider than its gate: the bare word `homeserver` is used throughout git, and in CI the name half of R3 is off (`PRIVACY_EXTRA_NEEDLES` unset). This sharpens my 6. Fix: the invariant says `homeserver` as a bare role word is allowed, and that the name half is checked only on the homeserver Verify and C3 runs; the same line goes in `handoff.md` and the PR body. Do not call it gated.
+
+11. **low** (from gates #4d). `BACKLOG.md` is gitignored, so the `og-image.png` follow-up in Design 4 and "Out of scope" never reaches the PR, and R3 does not see it in CI. Fix: also put the `og-image.png` follow-up in `handoff.md`.
+
+12. **low** (from gates #4a-c, #3). R3 reads files with no decode guard, reads the worktree `.git` file, has no IPv4 boundaries, and the comment-then-slice order is unstated. Fix as the gates file says: `errors="ignore"`, skip any entry named `.git`, add boundaries, drop comment lines before slicing.
+
+SAME AS invariants #3 and gates #5: the `service_completed_successfully` assert must sit under `migrate:` in backend's `depends_on`. Not in my list; accept their fix. SAME AS gates #7: nothing to add; C2's two `migrate` exit codes stay mandatory (they also back my 2).
+
+DISPUTE invariants #7: `down -v` is limited to project `phonetic-chess-dev`, a volume this feature creates, and the base compose uses a bind path, not a volume, so a mistaken base-name `down -v` removes nothing. Pasting `docker volume ls` first is cheap and harmless; severity low, not a Stop-and-ask. DISPUTE invariants #6 (`off` vs `none`): not a data change; old rows keep `none`; one PR line is enough.
