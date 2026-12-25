@@ -36,4 +36,6 @@ AWS shutdown is yours: the EC2 instance, its EBS volume and Elastic IP, the Para
 
 Build review round 1 is done and its fixes are in (`plans/homeserver-qwen.impl-review.md`, all lows fixed; the one medium is C1/C2 below). Verify passes after the fixes. A round 2 review is not needed for lows only.
 
+C3 (privacy grep of the diff: only IPs 127.0.0.1, 10.0.2.2, 0.0.0.0, 172.17.0.2; 0 tailscale, ts.net or key-like hits) and C4 (openai 1.109.1 `_client.py:132-137`, `_base_client.py:487-491,1862,397-400`; psycopg 3.3.3 `_cursor_base.py:459` sends a no-param execute as one simple query) are done.
+
 Not done yet: C1 (compose config check as dev) and C2 (dev run with a live Qwen AI move). Both need a scratch root env file with `DB_PASSWORD`; the session's permission rules blocked writing and reading it on 2026-12-25, so they wait for the user's OK. No PR before C2 passes.
