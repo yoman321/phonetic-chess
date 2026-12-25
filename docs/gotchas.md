@@ -11,8 +11,8 @@ Known issues, symptom → fix. Delete an entry once its cause is fixed.
   cluster, which needs postgres 16 on `PATH` (`brew install postgresql@16`).
 - Editing `backend/.env` changes nothing until the backend is restarted →
   `load_dotenv()` runs once at import and the reloader watches only `.py` files.
-  A stale `GROQ_API_KEY` reaches the browser as "Phrase rejected: Failed to
-  fetch": the uncaught 401 is rendered by the debugger, which sets no CORS header.
+  The compose stack's `.env` is the same: Docker reads it only at container
+  start, so recreate the backend after editing it.
 - A fast-tier test monkeypatches `pick_move_with_llm`, the move succeeds, and no
   `llm_calls` row is written → the fake ignores the `log=` keyword, so the
   `CallLog` has no attempts and `_persist_call_log` correctly declines to write
@@ -20,12 +20,6 @@ Known issues, symptom → fix. Delete an entry once its cause is fixed.
   reach the write must fill the log — `log.add_attempt(...)` and `log.finish(...)`
   — or it silently asserts nothing.
 
-- The `deploy` job fails with `Not authorized to perform sts:AssumeRoleWithWebIdentity` →
-  the deploy role's trust policy must match: provider ARN with the account id,
-  `aud` `sts.amazonaws.com`, `sub` `repo:yoman321/phonetic-chess:ref:refs/heads/main`
-  (README, One-time setup, step 4).
-- The `deploy` job fails at build with `compose build requires buildx 0.17.0 or later`
-  → install a newer buildx plugin on the box (README, One-time setup, step 2).
 - `testdb.sh up` fails with `address already in use` on 55432 → something else
   holds the port; run `export "$(TESTDB_PORT=auto backend/scripts/testdb.sh up)"`
   to let Docker pick one.
@@ -50,10 +44,10 @@ These come from Claude Code's sandbox on macOS (from the agent kit).
 - In a Claude session, a shell command that writes under `.claude/skills/` or `.claude/agents/` fails with "Operation not permitted" → the sandbox blocks those folders for shell commands. Use the Edit or Write tool, which works there.
 - In a Claude session, a command is denied that should be allowed → it contains text that `.claude/settings.json` denies (a deny pattern matches anywhere in the command, even inside a quoted string). Reword the command.
 - A skill typed as `/name` does nothing, or opens something else → its name is a built-in command (`/status` is one). Rename the skill folder and its `name:` line; never reuse a built-in command name.
-- In a Claude session, a call to `api.groq.com` fails to connect → the sandbox allows only the hosts in `.claude/settings.json`, and Groq is not one, on purpose: it is a paid call. Ask the user before adding it.
 - In a Claude session, `backend/scripts/testdb.sh up` fails with "could not create shared memory segment: Operation not permitted" → the sandbox blocks Postgres's shared memory. Run `testdb.sh up`, the backend tests and `testdb.sh down` outside the sandbox.
 - `testdb.sh up` fails with "postmaster became multithreaded during startup" in `$TMPDIR/pc-test-db/server.log` → the shell has no locale. Run it with `LC_ALL=en_US.UTF-8`.
 - A stacked pull request is merged, but `main` does not have its work → it merged into the branch it was stacked on, not `main`. After the lower pull request merges, retarget the next one to `main` before merging it, or open new pull requests into `main`.
 - A file written in `$TMPDIR` in a sandboxed command is missing, or stale, in an unsandboxed one (`gh`, `git push`) → the two have different `$TMPDIR`s (`/tmp/claude-501` vs `/var/folders/...`). Pass files to unsandboxed commands by an absolute path in the session scratchpad.
 - New commits are pushed, but the pull request still shows an older head → it was merged while the work went on, and a merged pull request never takes new commits. Check `gh pr view <n> --json state` before pushing more to its branch; if merged, open a new pull request.
-- After editing the Groq key in Parameter Store, the AI still plays only engine moves (`POST /sessions/<sid>/moves/<ply>/explain` answers 409 `explanation_unavailable`) → the box still holds the old key file: re-run the deploy. If the backend log shows `401 ... Invalid API Key`, the stored value itself is wrong (paste only the `gsk_...` key).
+- On homeserver, `python3 -m venv` fails ("ensurepip is not available") and `npm` is not found → the host has no `python3-venv` and no Node, and dev has no sudo. Run Verify in Docker with CI's images (`docs/project.md`, Verify).
+- A dev run fails with `network llm declared as external, but could not be found` → it was started with `compose.yaml` alone. Dev's Docker has no `llm` network: always add `-f compose.dev.yaml`, which drops it.
