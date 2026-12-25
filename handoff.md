@@ -34,8 +34,8 @@ AWS shutdown is yours: the EC2 instance, its EBS volume and Elastic IP, the Para
 
 ## Next step
 
-Build review round 1 is done and its fixes are in (`plans/homeserver-qwen.impl-review.md`, all lows fixed; the one medium is C1/C2 below). Verify passes after the fixes. A round 2 review is not needed for lows only.
+Build review round 1 is done and its fixes are in (`plans/homeserver-qwen.impl-review.md`: all lows fixed, the one medium was C1/C2). Verify passes after the fixes. No round 2: nothing high or medium is left.
 
-C3 (privacy grep of the diff: only IPs 127.0.0.1, 10.0.2.2, 0.0.0.0, 172.17.0.2; 0 private-network names or key-like hits) and C4 (openai 1.109.1 `_client.py:132-137`, `_base_client.py:487-491,1862,397-400`; psycopg 3.3.3 `_cursor_base.py:459` sends a no-param execute as one simple query) are done.
+C1-C4 are done (output in the pull request body). C1: both compose configs pass deploy-app's port check. C2: dev run on 127.0.0.1:8091, game played, Qwen's AI move f7f5 had `outcome = 'ok'`, is legal, and is not a fallback; migrate re-ran with exit 0; a new backend image plus `up -d` restarted the frontend and `/api/sessions/nope` gave 404. The dev stack is stopped (`down`); its volume `phonetic-chess-dev_db_data` is kept. C3: privacy grep clean. C4: SDK and psycopg facts read in the Docker venv.
 
-Not done yet: C1 (compose config check as dev) and C2 (dev run with a live Qwen AI move). Both need a scratch root env file with `DB_PASSWORD`; the session's permission rules blocked writing and reading it on 2026-12-25, so they wait for the user's OK. No PR before C2 passes.
+Next: the user reviews and merges the pull request, then does the one-time admin steps in README (Deployment) and shuts down AWS (list above).
