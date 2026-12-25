@@ -1,0 +1,99 @@
+# The apps stack on homeserver: `sudo deploy-app phonetic-chess` runs it from
+# /home/apps/stacks/phonetic-chess. It follows ~/templates/client-compose.yaml:
+# published ports bind 127.0.0.1 only, the database port is never published,
+# every service has memory and CPU limits, db data lives under /data/clients,
+# and the db carries the backup labels.
+#
+# Dev runs the same stack with compose.dev.yaml on top (README, Dev run).
+#
+# Keep this layout (two-space indent, one service per two-space key, the
+# migrate command on one line): backend/tests/test_compose_files.py reads this
+# file as text, with no YAML library.
+name: phonetic-chess
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: phonetic
+      POSTGRES_DB: phonetic_chess
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - /data/clients/phonetic-chess/pg:/var/lib/postgresql/data
+    labels:
+      backup.postgres: "true"
+      backup.postgres.user: phonetic
+    healthcheck:
+      # Over TCP: on a fresh data dir the first-run server listens on the
+      # socket only, so a socket check can pass before migrate can connect.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U phonetic -d phonetic_chess"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: 512m
+    cpus: 0.5
+
+  # One-shot: applies schema.sql on every `up`, in one transaction, before the
+  # backend starts. The file only adds and is safe to re-run. The db service
+  # uses the plain image, so a schema edit rebuilds only this one.
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: db.Dockerfile
+    restart: "no"
+    environment:
+      PGPASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    command: psql -h db -U phonetic -d phonetic_chess -v ON_ERROR_STOP=1 -1 -q -f /docker-entrypoint-initdb.d/01-schema.sql
+    # The postgres image declares its data dir a volume; tmpfs keeps each run
+    # from leaving an anonymous volume behind.
+    tmpfs:
+      - /var/lib/postgresql/data
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 256m
+    cpus: 0.25
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    # The stack's own .env (not in git, chmod 600): DB_PASSWORD and any LLM_*
+    # tuning. Docker reads it at container start; it never enters the image.
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://phonetic:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/phonetic_chess
+      LLM_BASE_URL: http://llm:8080/v1
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # The only service on the shared llm network: it calls the LLM there.
+    networks: [default, llm]
+    # No host port: only nginx talks to the backend.
+    expose:
+      - "5001"
+    mem_limit: 1g
+    cpus: 1.0
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Same-origin paths through nginx.
+        VITE_API_BASE: /api
+        VITE_SOCKET_URL: ""
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+        # nginx resolves the backend's address once, at start: restart it
+        # whenever the backend is recreated.
+        restart: true
+    ports:
+      - "127.0.0.1:8090:80"
+    mem_limit: 128m
+    cpus: 0.25
+
+networks:
+  llm:
+    external: true

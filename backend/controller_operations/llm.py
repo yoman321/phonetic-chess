@@ -6,44 +6,27 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI
 
 from error_logger import logger
 
-def _read_groq_key():
-    # In production the key comes from a secret file that deploy.sh fills from
-    # Parameter Store (docker-compose.prod.yml), so it never sits in the
-    # container's environment. A set but missing or empty file stops the boot:
-    # a silent empty key would turn every AI move into a fallback.
-    path = os.environ.get("GROQ_API_KEY_FILE")
-    if not path:
-        return os.environ.get("GROQ_API_KEY", "")
-    try:
-        with open(path) as f:
-            key = f.read().strip()
-    except OSError:
-        key = ""
-    if not key:
-        raise RuntimeError(
-            f"GROQ_API_KEY_FILE is set but {path} is missing or empty") from None
-    return key
-
-
-# Groq exposes an OpenAI-compatible API at this base URL, so the openai SDK
-# works against it unchanged — only api_key and base_url differ.
-GROQ_API_KEY = _read_groq_key()
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-LLM_MODEL = os.environ.get("LLM_MODEL", "qwen/qwen3.8-27b")
+# The AI talks to the shared LLM on homeserver: llama.cpp serving Qwen behind
+# an OpenAI-compatible API, so the openai SDK works against it unchanged.
+# compose.yaml sets LLM_BASE_URL (http://llm:8080/v1 for the apps stack,
+# http://10.0.2.2:8080/v1 for a dev run); the default is the same server as
+# seen from a dev shell.
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:8080/v1")
+# The server checks no key, but the SDK refuses a missing one. If a key is ever
+# needed it lives only in the stack's .env.
+LLM_API_KEY = os.environ.get("LLM_API_KEY") or "not-needed"
+LLM_MODEL = os.environ.get("LLM_MODEL", "qwen4-35b-a3b")
 LLM_TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "30"))
-# qwen3.6-27b was withdrawn from this Groq account between 2026-09-13 and
-# 2026-09-16 and now 404s; 3.8 is its successor and was verified live on
-# 2026-09-16 (plans/llm-token-optimization/09-model-and-max-tokens.md).
-# Qwen is a reasoning model whose thinking mode is on by default. Move picking
-# is latency-sensitive (one call per move, inside LLM_TIMEOUT) and reasoning
-# tokens count against the rate-limit bucket as output, so default to
-# non-thinking mode. Set LLM_REASONING_EFFORT=default to turn thinking back on.
-# Ignored by models that don't take the parameter.
-LLM_REASONING_EFFORT = os.environ.get("LLM_REASONING_EFFORT", "none")
-# Groq rejects a request pre-emptively when the declared output ceiling
-# exceeds the per-minute output budget, so the ceiling must be declared: the
-# SDK otherwise sends its own default of 2048. Measured replies run 84-102
-# visible tokens, and 400 was verified live over 10 moves with no truncation
+# Qwen thinks by default, and on this server an unset effort means "high".
+# Move picking is latency-sensitive (one call per move, inside LLM_TIMEOUT)
+# and thinking tokens count against LLM_MAX_TOKENS, so default to "off". The
+# server's chat template takes off|low|high|xhigh; off was measured on
+# 2026-12-25 (plans/homeserver-qwen.md). Older llm_calls rows say "none", from
+# the previous provider.
+LLM_REASONING_EFFORT = os.environ.get("LLM_REASONING_EFFORT", "off")
+# The output ceiling is declared so a runaway reply cannot hold a server slot
+# that other apps share. Measured replies run 84-102 visible tokens, and 400
+# was verified over 10 moves with no truncation
 # (plans/llm-token-optimization/09-model-and-max-tokens.md).
 # A truncated reply is invalid JSON and burns all LLM_MAX_RETRIES attempts.
 LLM_MAX_TOKENS = int(os.environ.get("LLM_MAX_TOKENS", "400"))
@@ -56,8 +39,8 @@ SDK_MAX_RETRIES = 3
 # attempts the original error is raised, which the except blocks below
 # convert into TimeoutError so the caller surfaces llm_unavailable.
 _client = OpenAI(
-    api_key=GROQ_API_KEY,
-    base_url=GROQ_BASE_URL,
+    api_key=LLM_API_KEY,
+    base_url=LLM_BASE_URL,
     timeout=LLM_TIMEOUT,
     max_retries=SDK_MAX_RETRIES,
 )
@@ -324,10 +307,8 @@ def _pick_move_from_messages(
                 response_format={"type": "json_object"},
                 temperature=0.7,
                 max_tokens=LLM_MAX_TOKENS,
-                extra_body={
-                    "reasoning_effort": LLM_REASONING_EFFORT,
-                    "reasoning_format": "hidden",
-                },
+                # Only reasoning_effort: llama.cpp answers HTTP 500 to "reasoning_format".
+                extra_body={"reasoning_effort": LLM_REASONING_EFFORT},
             )
             sdk_retries = raw.retries_taken
             resp = raw.parse()
@@ -421,7 +402,7 @@ def pick_move_with_llm(
     text, fen, candidates, prior_tone_summary="", last_move=None, valid_ucis=None,
     on_retry=None, log=None, normalize=None, _client_override=None, _sleeper=None,
 ):
-    """Ask Groq to pick a UCI and emit an updated tone summary.
+    """Ask the LLM to pick a UCI and emit an updated tone summary.
 
     candidates: list of (uci, san) pairs shown to the LLM as suggested moves
         (typically Sunfish's top-N). Advisory only.
@@ -453,7 +434,7 @@ def pick_ai_move_with_llm(
     normalize=None,
     _client_override=None, _sleeper=None,
 ):
-    """Ask Groq for the AI's move and a casual chat line, in one call.
+    """Ask the LLM for the AI's move and a casual chat line, in one call.
 
     Same validation and retries as pick_move_with_llm. Returns
     (uci, tone_summary, say, chat_summary): say is a cleaned line or None,
@@ -502,10 +483,8 @@ def explain_move_with_llm(text, fen, prior_tone, uci, san):
                 response_format={"type": "json_object"},
                 temperature=0.7,
                 max_tokens=LLM_MAX_TOKENS,
-                extra_body={
-                    "reasoning_effort": LLM_REASONING_EFFORT,
-                    "reasoning_format": "hidden",
-                },
+                # Only reasoning_effort: llama.cpp answers HTTP 500 to "reasoning_format".
+                extra_body={"reasoning_effort": LLM_REASONING_EFFORT},
             )
             resp = raw.parse()
             if not resp.choices or resp.choices[0].message.content is None:

@@ -1,5 +1,6 @@
-# Test every pull request and push to main; deploy main to the EC2 box.
-# plans/ci-cd.md has the why. README, Production Deployment, has the AWS setup.
+# Test every pull request and push to main. This workflow deploys nothing:
+# homeserver's deploy-watch pulls main once this job is green and runs
+# deploy-app (README, Deployment).
 #
 # Keep this layout (two-space indent, flow lists, expressions only in env:):
 # backend/tests/test_ci_workflow.py reads this file as text, with no YAML
@@ -52,27 +53,3 @@ jobs:
         working-directory: frontend
         run: npm run build
 
-  deploy:
-    needs: test
-    # Off until the repository variable DEPLOY_ENABLED is 'true': before the
-    # AWS setup is done this job shows as skipped and the run stays green.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    permissions:
-      contents: read
-      id-token: write
-    concurrency:
-      group: deploy-production
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rebuild Docker on the box through SSM
-        env:
-          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
-          AWS_REGION: ${{ vars.AWS_REGION }}
-          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
-          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
-        run: sh scripts/ci-deploy.sh
