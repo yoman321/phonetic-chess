@@ -418,7 +418,7 @@ Round-1 gates findings all landed in the plan body (healthcheck `-h`, `-1`, serv
 
 3. **low.** Text rules above G1. "Lines starting with `#` are dropped before counting" and "slice from `^services:$` to the next line matching `^\S`" do not say which comes first. A column-0 comment between two services matches `^\S` and cuts the slice short, so `frontend` goes missing from "services are exactly [...]". Fix: state "drop comment lines first, then slice".
 
-4. **low.** R3 file reading. (a) Only `*.png` and `*.svg` are skipped as binary; any other non-UTF-8 file (an `.ico`, a font, a fixture, `backend/.benchmark-results/`, which is gitignored) raises `UnicodeDecodeError`. Today the tree has only `hero.png`, `og-image.png`, but the gate should not break on the next asset. (b) In a git worktree `.git` is a file, not a directory; skipping dirs named `.git` still reads it. (c) The IPv4 regex needs boundaries, `(?<![\d.])...(?![\d.])`, or `10.0.2.2` matches inside `110.0.2.25` and version strings like `1.2.3.4.5` produce false hits. (d) `BACKLOG.md` is gitignored (`.gitignore:34`), so in CI it does not exist, and round-1 decision 11 ("R3 covers BACKLOG.md") holds only on homeserver. The same fact means the `og-image.png` follow-up in Design 4 and "Out of scope" never reaches the PR. Fix: open files with `errors="ignore"` (or skip on decode error and count skips), skip any entry named `.git`, add the boundaries, and put the `og-image.png` follow-up in `handoff.md` as well.
+4. **low.** R3 file reading. (a) Only `*.png` and `*.svg` are skipped as binary; any other non-UTF-8 file (an `.ico`, a font, a fixture, `backend/.benchmark-results/`, which is gitignored) raises `UnicodeDecodeError`. Today the tree has only `hero.png`, `og-image.png`, but the gate should not break on the next asset. (b) In a git worktree `.git` is a file, not a directory; skipping dirs named `.git` still reads it. (c) The IPv4 regex needs boundaries, `(?<![\d.])...(?![\d.])`, or `10.0.2.2` matches inside a longer dotted number (the example address was written as one by the grader; reworded by the main session, see Build amendment B1) and version strings like `1.2.3.4.5` produce false hits. (d) `BACKLOG.md` is gitignored (`.gitignore:34`), so in CI it does not exist, and round-1 decision 11 ("R3 covers BACKLOG.md") holds only on homeserver. The same fact means the `og-image.png` follow-up in Design 4 and "Out of scope" never reaches the PR. Fix: open files with `errors="ignore"` (or skip on decode error and count skips), skip any entry named `.git`, add the boundaries, and put the `og-image.png` follow-up in `handoff.md` as well.
 
 5. **low.** G3 `depends_on` check. "`backend` has `condition: service_completed_successfully`" does not say it sits under `migrate:`. A file with that condition under `db:` or any other key passes, and the invariant "`migrate` runs before the backend starts" is then unasserted. Fix: assert the two lines `migrate:` and `condition: service_completed_successfully` appear in that order inside the `backend` block's `depends_on`, and `db:` with `condition: service_healthy` inside `migrate`'s.
 
@@ -608,3 +608,46 @@ Cross-check (after reading the invariants and gates files): no DISPUTE. SAME AS 
 
 1. SAME AS invariants 3.
 2. SAME AS invariants 4.
+
+## Build amendments
+
+- **B1** (2026-12-25, main session, during gates). R3 scans `plans/` for IPv4 strings, and `## Review round 2`, gates #4, held a grader's made-up example that is shaped like an address (a longer dotted number containing `10.0.2.2`). R3 failed on it before any work, so R3 could not be a passing guard as specified. Fix: the example in that review line is reworded in prose; no gate, check or design changed. Re-graded in Review round 4.
+
+## Review round 4
+
+_Build amendment B1 only. Merged by the main session. No cross-check: three short files, all low or none, no disputes._
+
+### invariants
+
+Scope: Build amendment B1 and the reworded review line (decision 4 text, plan line 421).
+
+1. **low.** `## Build amendments` B1, rationale. B1 says R3 failed on the grader's example. `test_public_repo.py` `IPV4` has `(?<![\d.])...(?![\d.])`, so a longer dotted number never matches, and the tree's remaining `1.2.3.4.5` mentions (lines 401 and 421) do not hit either. I found no non-allowed IPv4 match in `plans/`. So the reword is harmless, but the reason B1 gives is true only for the pre-boundary regex. Smallest fix: add "(before the boundary fix)" to B1. Optional.
+
+No invariant, gate, check or design changes. R3 is not weakened: `plans/` is still scanned for IPv4 (`test_r3_only_allowed_ip_addresses` has no `plans/` exemption), the allowed set is unchanged, and the needle test is untouched.
+
+### gates
+
+Scope: Build amendment B1 and the reworded round-2 gates #4 line.
+
+none.
+
+Checked, no finding: every dotted-number string left in `plans/` is an allowed address or a five-part version string (`1.2.3.4.5`, plan lines 401 and 421). The `IPV4` boundaries in `backend/tests/test_public_repo.py` reject the five-part string, so R3 passes for the right reason. R3 is unchanged from the plan: allowed set (127.0.0.1, 0.0.0.0, 10.0.2.2, 172.17.0.2), boundaries, `errors="ignore"`, `.git` skip, `plans/` scanned for IPs and env needles, `plans/` skipped only for the private-network words. I could not run pytest (no shell tool); this is a read-and-grep check.
+
+### scope
+
+Scope: Build amendment B1 and the one review line it rewords (gates #4, item 4, line 421).
+
+1. **low.** `plans/homeserver-qwen.md`, B1 text. It says the rewording makes R3 pass, but it does not say that the two remaining `1.2.3.4.5` strings (lines 401, 421) are safe only because R3's regex has boundaries (`(?<![\d.])...(?![\d.])`, `test_public_repo.py:21`) and `10.0.2.2` is in `ALLOWED_IPS` (line 19). The amendment is correct today. Smallest fix: none needed. Optionally add one clause to B1 naming that dependency, so a later regex change does not reopen it.
+
+Checked, no finding:
+- Smallest fix: yes. Only the example in the one review line changed. No gate, check or design touched.
+- Meaning of the grader's finding: unchanged. The point (c), that the regex needs boundaries, and the Fix text are intact.
+- Beyond that line: nothing else in the plan is altered. B1 is appended under `## Build amendments`.
+
+## Decisions round 4
+
+_Decided by the main session (two low findings on a one-line amendment; logged as a process deviation in the PR)._
+
+- invariants 1 (low): **Rejected.** The grader says the boundary regex would not have matched the old example. It did: the example was itself a valid four-part address (each part under 256) between backticks, and R3 printed it as a disallowed match before the reword (session log, 2026-12-25). B1's reason stands.
+- scope 1 (low): **Rejected**, same evidence. The five-part version strings pass R3 because of the boundaries, which B1 does not touch; nothing to add.
+- gates: none.
