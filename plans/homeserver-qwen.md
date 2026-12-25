@@ -1,0 +1,371 @@
+# homeserver-qwen: run on homeserver, AI on the shared Qwen
+
+_Status: draft 2026-12-25. Risk: high._
+
+Asked by the user: "setup the phonetci chess so that it runs from the home server, and then setup it so that it uses the qwen model on the server instead of groq". Later: "I built a pipeline recently such that testing and building runs in devs, and push to main builds it in apps", "we will shtu down the aws server, and we will just run on the home server", "replace all from aws", and "I want to add that it should be tested in devs first so that we know it works before going to prods in apps".
+
+User decisions, 2026-12-25: retire AWS completely (no side-by-side); Qwen replaces Groq everywhere, no fallback provider; the app does not use port 8080 (the LLM owns it), it uses 8090; shelve `claude-haiku` (branch untouched). Rewriting the invariants that name AWS, Caddy, port 8080, Parameter Store or Groq is approved; each rewrite is listed below. The repo is public: nothing about reaching homeserver goes into git.
+
+## Goal
+
+1. **No `compose.yaml` that `deploy-app` accepts.** deploy-watch can only deploy a stack folder with a root `compose.yaml` that follows `~/templates/client-compose.yaml`.
+2. **Schema changes would stop reaching the database.** Today `scripts/deploy.sh` re-runs `backend/schema.sql`; `deploy-app` only runs `docker compose up -d --build --remove-orphans`.
+3. **Every AI move would fall back.** `llm.py` calls Groq. On the shared llama.cpp server today's body (`reasoning_format: "hidden"`) answers HTTP 500 "Unknown reasoning format: hidden" (measured).
+4. **Dead AWS path.** The `deploy` job, `scripts/deploy.sh`, `scripts/ci-deploy.sh`, `docker-compose.prod.yml`, their tests and the AWS/Caddy/Parameter Store/Groq-billing docs describe a box being shut down.
+5. **Admin steps are undocumented.** Agents cannot run `sudo`; the user needs exact one-time steps.
+6. **Untested in dev.** A change must be seen working as user `dev`, on dev's own port, against Qwen, before it reaches `main` (then deploy-watch deploys to apps once CI is green, after the user merges).
+7. **Public repo.** No IP, hostname, SSH alias/user or key may enter git.
+
+**Done when**
+- G1-G7 seen failing first, then pass; R1-R4 pass; Verify passes (run in Docker on homeserver and in CI).
+- C1-C4 done, with their output in the PR body: dev stack config check, dev run with a live game where Qwen plays an AI move, privacy grep of the diff, SDK source read.
+- `README.md`, `docs/project.md`, `docs/architecture.md`, `docs/gotchas.md`, `.env.example` describe only the homeserver setup; `handoff.md` shelves `claude-haiku` and lists the AWS cleanup the user does.
+
+## Design
+
+### 1. `compose.yaml` (apps) and `compose.dev.yaml` (dev)
+
+Delete `docker-compose.yml` and `docker-compose.prod.yml`; add `compose.yaml` (`name: phonetic-chess`). Compose prefers `compose.yaml`, so never keep both. Services:
+
+- `db`: `image: postgres:16-alpine` (no build, see 2). `POSTGRES_USER: phonetic`, `POSTGRES_DB: phonetic_chess`, `POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}`. Volume `/data/clients/phonetic-chess/pg:/var/lib/postgresql/data`. Labels `backup.postgres: "true"`, `backup.postgres.user: phonetic`. Healthcheck `pg_isready -h 127.0.0.1 -U phonetic -d phonetic_chess` (interval, timeout, retries as today). The `-h` matters: during first-run init the entrypoint's temporary server listens on the unix socket only, so a socket check can pass before `migrate` can reach TCP. No `ports`. `restart: unless-stopped`, `mem_limit: 512m`, `cpus: 0.5`.
+- `migrate`: one-shot (see 2). `build: {context: ./backend, dockerfile: db.Dockerfile}`. `restart: "no"`, `mem_limit: 256m`, `cpus: 0.25`.
+- `backend`: `build: ./backend`, `env_file: .env` (the stack's root `.env`, as the template does; kept so every `LLM_*` knob passes through unset when unset — listing them as `${LLM_X:-}` would hand `llm.py` empty strings, and `int("")` fails), `environment: DATABASE_URL: postgresql://phonetic:${DB_PASSWORD:?...}@db:5432/phonetic_chess`, `LLM_BASE_URL: http://llm:8080/v1`. No `command:` (worker count stays in `backend/Dockerfile`). `depends_on: migrate: condition: service_completed_successfully`. `networks: [default, llm]`, `expose: ["5001"]`, no `ports`. `restart: unless-stopped`, `mem_limit: 1g`, `cpus: 1.0`.
+- `frontend`: build args as today, no `env_file`, no secret names. `ports: ["127.0.0.1:8090:80"]`, the only published port. `depends_on: backend: {condition: service_started, restart: true}`: nginx resolves `backend` once at start, so a recreated backend must restart it (the problem `deploy.sh` solved with `--force-recreate`). `restart: unless-stopped`, `mem_limit: 128m`, `cpus: 0.25`.
+- Top level: `networks: llm: external: true`. No named volumes, no `secrets`.
+
+Port 8090 is fixed in the file (not `${WEB_PORT}`): one less `.env` knob, and the health URL and docs can name it. Header comment: the layout is fixed because `backend/tests/test_compose_files.py` reads it as text (no YAML library; adding one is a dependency change). Comments in both compose files never name a port number.
+
+`compose.dev.yaml` is the dev override. It must not be named `compose.override.yaml`: Compose loads that by default, and the apps stack would pick it up. Run as `docker compose -f compose.yaml -f compose.dev.yaml ...`. Using Compose 2.40.3's `!override` / `!reset` tags:
+- `name: phonetic-chess-dev`.
+- `frontend.ports: !override ["127.0.0.1:8091:80"]`. Dev's own port, so it never collides with apps' 8090 on the same host.
+- `db.volumes: !override ["db_data:/var/lib/postgresql/data"]` and a top-level `volumes: db_data:`. Dev cannot write `/data/clients`.
+- `backend.environment.LLM_BASE_URL: http://10.0.2.2:8080/v1` (a later file's map key wins), `backend.networks: !override [default]`, and the external `llm` network removed (`!reset`/`!override` on top-level `networks`). Dev's rootless Docker has no `llm` network, and an external network that does not exist fails `up`. The build picks the tag form that C1 proves works.
+- Dev still needs a root `.env` with `DB_PASSWORD` (interpolation of `compose.yaml` runs before the override). `.env` is already gitignored.
+
+### 2. Schema on every deploy
+
+The `migrate` service builds `backend/db.Dockerfile` (it already holds `schema.sql` at `/docker-entrypoint-initdb.d/01-schema.sql`, and `testdb.sh` keeps using it). Command: `psql -h db -U phonetic -d phonetic_chess -v ON_ERROR_STOP=1 -1 -q -f /docker-entrypoint-initdb.d/01-schema.sql`, with `PGPASSWORD: ${DB_PASSWORD:?...}`, `depends_on: db: condition: service_healthy`. The postgres entrypoint runs a non-`postgres` command as given.
+
+Why `db` uses the plain image: if `db` were built from `db.Dockerfile`, every schema edit would change its image and recreate the database container on deploy. Now a schema edit only rebuilds `migrate`. A fresh `/data/clients/phonetic-chess/pg` gets its schema from `migrate`, not from initdb. `up -d` starts an exited one-shot again, so each `deploy-app` re-applies the file before the backend starts; C2 proves it. `schema.sql` is unchanged and stays safe to re-run. `-1` runs the file as one transaction: its `DROP CONSTRAINT` / `ADD CONSTRAINT` pairs (lines 45-47, 105-107, 141-145) now run on every deploy, and an error between them must not leave a table without its CHECK. The file has no statement that refuses a transaction block (no `CONCURRENTLY`, no `VACUUM`); R4 shows it applies twice in one implicit transaction. Known cost (same as `deploy.sh` today): its `ALTER TABLE ... CONSTRAINT` lines take short exclusive locks and can wait behind a `say_move` row lock.
+
+### 3. `llm.py` on Qwen
+
+- Delete `_read_groq_key`, `GROQ_API_KEY`, `GROQ_BASE_URL`.
+- `LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:8080/v1")`: the default is the shared LLM as seen from a dev shell (backend outside Docker); compose always sets it.
+- `LLM_API_KEY = os.environ.get("LLM_API_KEY") or "not-needed"`: the server checks no key. The SDK raises only for `api_key=None` with `OPENAI_API_KEY` unset (`openai/_client.py:132-136`, SDK 1.109.1); an empty string passes but sends an empty bearer. A fixed placeholder for unset or empty is plainer. If a key is ever needed it lives only in the stack's `.env`.
+- `LLM_MODEL` default `qwen4-35b-a3b`.
+- `LLM_REASONING_EFFORT` default `off`; server values `off|low|high|xhigh`. Unset means `high` on this server (thinking on, slow), so it must be sent. `off` is measured (HTTP 200, 9 completion tokens) and is in the template's accepted list; `none` also worked but is not listed. `llm_calls.reasoning_effort` keeps recording it.
+- Both call sites (`_pick_move_from_messages`, `explain_move_with_llm`) send `extra_body={"reasoning_effort": LLM_REASONING_EFFORT}`; drop `reasoning_format`. `max_tokens=LLM_MAX_TOKENS` (400) and `timeout=LLM_TIMEOUT` (30) unchanged.
+- Rewrite the Groq comments (rate-limit bucket, withdrawn model) to say why for llama.cpp. Docstrings "Ask Groq" → "Ask the LLM".
+- llama.cpp returns no `completion_tokens_details`; `add_attempt` already stores `reasoning_tokens` NULL then (R1).
+- `frontend/src/modules/GameView/GameView.jsx:274`: "Groq is unavailable right now, please try again in a moment" → "The AI is unavailable right now, please try again in a moment".
+- Tests moving to the new spec: `test_llm_call_log.py` (`llm.GROQ_BASE_URL` → `llm.LLM_BASE_URL`), the `extra_body` asserts in `test_move_prompt_shape.py:288` and `test_machine_readable_move_prompt.py:254` (`reasoning_format` absent), the `GROQ_API_KEY` docstring in `test_say_move_indicator.py:65`. Delete `test_groq_key_file.py` (G1 replaces it).
+
+SDK facts the build checks in installed source (`openai>=1.30,<2`, 1.109.1 in the Docker venv): `OpenAI(api_key=None)` raises when `OPENAI_API_KEY` is unset, `""` does not (`openai/_client.py:132-136`); `extra_body` is merged into the JSON body (`openai/_base_client.py:486-493, 1861-1862`); `with_raw_response.create` takes `extra_body`; how `base_url` is normalized (trailing slash), for G1's assert (C4).
+
+### 4. Remove the AWS path
+
+- Delete `scripts/deploy.sh`, `scripts/ci-deploy.sh` (and the empty `scripts/` folder), `docker-compose.prod.yml`, `backend/tests/test_deploy_script.py`, `backend/tests/test_ci_deploy_script.py`. Keep `stub_bin.py` (used by `test_check_skips.py`, `test_testdb_script.py`); fix its docstring.
+- `.github/workflows/ci.yml`: drop the `deploy` job and the AWS header lines. One job, `test`, unchanged. The header says homeserver's deploy-watch deploys `main` once this is green.
+- `.env.example`: now the stack `.env` template: one uncommented line, `DB_PASSWORD=` (empty; URL-safe, e.g. `openssl rand -hex 24`), then commented `LLM_*` tuning and `LLM_API_KEY`. `backend/.env` is only for running the backend outside Docker.
+- `frontend/index.html`: delete the `og:url`, `og:image`, `og:image:width`, `og:image:height`, `og:image:alt` and `twitter:image` tags (they point at the retired public host, and there is no public host now). `frontend/public/og-image.svg`: delete the `<text>` line naming the old host. `og-image.png` has the host baked into its pixels; it is now unreferenced and goes to `BACKLOG.md` (re-render or delete).
+- Docs: `README.md` (Live link, Benchmarks wording, How It Works, Stack, Running Locally, Environment Variables, Production Deployment, Cost), `docs/architecture.md` (topology diagram, repo layout line for `llm.py`, Configuration, Deployment, Structural notes on Groq and Caddy), `docs/gotchas.md` (delete the `deploy` job, buildx, Parameter Store key and `api.groq.com` entries; make the `backend/.env` restart entry provider-neutral). `docs/project.md`: Commands, CI note, Dev server, Stack, Paid calls (LLM is shared and free, but no load tests; the judge CLI is still paid), Databases → Production, Invariants as listed below, app port 8090 and dev port 8091.
+
+Invariant rewrites in `docs/project.md` (old → new):
+- "Secrets are never logged ... `GROQ_API_KEY` never reaches a log line, an error body or the frontend bundle ..." → same rule with `LLM_API_KEY` and the stack `.env` (incl. `DB_PASSWORD`) in its place. The player-token sentence is unchanged.
+- "Compose publishes the frontend on `127.0.0.1:8080` only and gives the backend no host port. Caddy is the only public face." → "`compose.yaml` publishes only the frontend, on `127.0.0.1:8090` (dev run: `127.0.0.1:8091`). `db`, `migrate` and `backend` publish no port. Nothing is reachable beyond localhost."
+- The CI/OIDC/`deploy.sh`/Parameter Store invariant → "GitHub and the CI workflow hold no secrets and no cloud credentials. CI is one job, `test`, with `contents: read`, no `id-token`, no `${{ }}` expressions, every action pinned to a full commit SHA. CI never reaches homeserver: deploy-watch pulls `main` once CI is green and runs `deploy-app`." Clauses of the old text that are dropped, each with its reason (the PR lists them): "never reads, prints or changes `backend/.env`" and "never prints environment, compose config or container logs" — the repo no longer has a deploy script; `deploy-app` is the admin's script outside the repo (it pipes `compose config` into its port check and prints only `compose ps`), and the secrets invariant still forbids logging `DB_PASSWORD` and `LLM_API_KEY`. "At most one deploy at a time" — deploy-watch holds a `flock` (outside the repo). "Off until `DEPLOY_ENABLED`" — a deploy happens only once the admin lists the project in `projects.conf` (admin step 5). "Reads `GROQ_API_KEY` from Parameter Store into a 0600 tmpfs file" — no Groq key exists.
+- Kept word for word: one gunicorn worker; `schema.sql` only adds and is safe to re-run; the test suite only touches the throwaway database.
+
+New invariants (additions):
+- `compose.yaml` (the apps stack) follows the template: every service has `mem_limit` and `cpus`, the db port is never published, `db` data lives under `/data/clients/phonetic-chess/`, `db` carries the `backup.postgres` labels, the DB password comes only from `.env`. `migrate` applies `schema.sql` in one transaction before the backend starts, on every deploy. (`compose.dev.yaml` keeps dev's data in its own named volume.)
+- The repo is public. Git never holds an IP address (allowed: `127.0.0.1`, `0.0.0.0`, the Docker-internal `10.0.2.2`, and the Docker bridge address `172.17.0.2` already in `plans/ci-free-port.md`), a hostname or Tailscale name for the box, the SSH alias, the admin account's user name, or any key. The service user `apps` and its paths may appear (A4). The LLM URLs in git are only `http://llm:8080/v1`, `http://10.0.2.2:8080/v1` and the dev-shell default `http://127.0.0.1:8080/v1`.
+- Dev first: a change that touches the stack or the LLM call is run as `dev` with the dev run command and seen playing a Qwen AI move before its PR. A process rule, not a gate: the check is the C2 output in the PR body.
+
+### 5. README admin steps (the admin account with sudo; no user or host names)
+
+1. `sudo -u apps -H git clone https://github.com/yoman321/phonetic-chess.git /home/apps/stacks/phonetic-chess`
+2. `sudo -u apps -H nano /home/apps/stacks/phonetic-chess/.env` (from `.env.example`, set `DB_PASSWORD`), then `sudo -u apps chmod 600` it.
+3. `sudo install -d -o apps -g apps /data/clients/phonetic-chess /data/clients/phonetic-chess/pg`. Owned by `apps`, not root: if apps' Docker is rootless, a root-owned bind mount is not writable by postgres; owned by `apps`, it works whether Docker is rootless or not (A9).
+4. `sudo deploy-app phonetic-chess`.
+5. `sudoedit /etc/homeserver-pipeline/projects.conf`, add `phonetic-chess  yoman321/phonetic-chess  main  yes  http://127.0.0.1:8090/  -`.
+6. From the Mac: `ssh -N -L 8090:127.0.0.1:8090 <your-ssh-alias>`, then open http://localhost:8090.
+7. First-deploy checklist (README and `handoff.md`), the proof dev cannot give (the `llm` network, the `/data/clients` bind and `http://llm:8080/v1` are first used here): `deploy-app`'s `compose ps` shows `db` healthy, `migrate` exited 0, `backend` and `frontend` up; the page loads on 8090; one single-player game plays an AI move that is not a fallback (an AI chat line appears).
+
+The health URL (A2) checks nginx only: it answers 200 with `backend` down. README and `handoff.md` say so.
+
+EC2 data is not moved; shutting AWS down, and deleting the GitHub variables `DEPLOY_ENABLED`, `AWS_ROLE_ARN`, `AWS_REGION`, `EC2_INSTANCE_ID`, `DEPLOY_DIR`, are the user's job (listed in `handoff.md`, not README).
+
+### 6. Dev run and Verify on homeserver
+
+`docs/project.md` and README get a "dev run" command:
+
+```bash
+# dev run: whole stack as dev on 127.0.0.1:8091, AI on the shared Qwen (root .env needs DB_PASSWORD)
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+docker compose -f compose.yaml -f compose.dev.yaml down
+```
+
+The host has no venv and no node, so Verify runs in Docker with CI's images. Documented as the homeserver form of test-full (already run on `main`: 482 passed, 11 allowed skips, `check_skips` rc 0; frontend test, lint, build rc 0): `backend/scripts/testdb.sh up` on the host (container `pc-test-db`); backend tests in `python:3.12-slim` with `--network container:pc-test-db`, the repo root mounted at `/repo` (the gates read the whole repo), workdir `/repo/backend`, venv made in the container, `TEST_DATABASE_URL=postgresql://phonetic:phonetic@127.0.0.1:5432/phonetic_chess`, then `pytest -q -rs --junitxml` and `check_skips.py`; frontend `npm ci && npm test && npm run lint && npm run build` in `node:20-alpine` (CI uses node 20). The image has no `git` and no `psql`, and no gate needs either.
+
+Privacy needles. The admin account's user name and the SSH alias must never enter git, so R3 and C3 take them at run time from the env var `PRIVACY_EXTRA_NEEDLES` (comma-separated, matched case-insensitively), set by the session only on the command line of the homeserver Verify and C3 runs, never written to a file. Env var, not fragments: a name split into string pieces is still the name, readable by anyone who opens the test. In CI the variable is unset and R3 checks the generic patterns only; the PR body says the homeserver run had it set and how many needles it held (a count, never the values).
+
+## Invariants this keeps
+
+Every move is legal (LLM answers checked against the full legal set; AI fallback to `rank_moves` unchanged). `LLM_MAX_RETRIES` capped at 3. A missing value stays null (no `completion_tokens_details` → `reasoning_tokens` NULL). The game never reads analysis tables. One gunicorn worker (`backend/Dockerfile` `-w 1`). `schema.sql` only adds and is safe to re-run. The test suite only touches the throwaway database. AI chat line, `HEARD`/`CHAT`/`CHAT_SUMMARY`, `ai_mood`: untouched. Plus the rewritten and new invariants in Design 4.
+
+## Gates
+
+All backend pytest, fast tier (no database), in `backend/tests/`, except R4. They need no `git`, no YAML library and no network.
+
+Text rules for every gate that reads a file as text (G3-G7): lines whose first non-blank character is `#` are dropped before counting. A "published port" is any quoted string matching `"(?:[\d.]+:)?\d+:\d+"`, so block lists and the dev file's `!override [..]` flow list are found the same way. A compose file is split by slicing from `^services:$` to the next line matching `^\S`, then splitting that slice at `^  (\w+):$`; top-level `networks:` and `volumes:` are read as their own slices.
+
+- **G1** `test_llm_provider.py`: imports `llm` in a fresh process (pattern of the old `test_groq_key_file.py`; prints booleans only). Env empty (no `LLM_*`, no `OPENAI_API_KEY`): exit 0; `LLM_BASE_URL == "http://127.0.0.1:8080/v1"` and the client's base URL equals it modulo one trailing slash; `LLM_MODEL == "qwen4-35b-a3b"`; `LLM_REASONING_EFFORT == "off"`; `_client.api_key == "not-needed"`; `LLM_MAX_TOKENS == 400`; client timeout `== 30`. Env `LLM_API_KEY=""`: `_client.api_key == "not-needed"`. Env `LLM_BASE_URL=http://llm:8080/v1`, `LLM_API_KEY=K_SENTINEL`: client uses both. Env `LLM_REASONING_EFFORT=high`: the constant and `CallLog(...).call_record()["reasoning_effort"]` both `== "high"`. `hasattr` is False for all 3 of `GROQ_API_KEY`, `GROQ_BASE_URL`, `_read_groq_key`.
+- **G2** `test_llm_provider.py`, fake client recording kwargs: one call each to `pick_move_with_llm` and `pick_ai_move_with_llm` (fake through `_client_override`) and `explain_move_with_llm` (fake through `monkeypatch.setattr(llm, "_client", fake)`, since it has no override), 3 calls total. Each: `extra_body == {"reasoning_effort": "off"}` exactly (1 key), `max_tokens == 400`, `model == "qwen4-35b-a3b"` (literals, not the module constants).
+- **G3** `test_compose_files.py`, `compose.yaml`: services are exactly `[db, migrate, backend, frontend]`; each of the 4 has 1 `mem_limit:` and 1 `cpus:`; exactly 1 published port in the file, `"127.0.0.1:8090:80"`, under `frontend`; `db`, `migrate`, `backend` have 0 `ports:`; `db` has `image: postgres:16-alpine`, `pg_isready -h 127.0.0.1 -U phonetic -d phonetic_chess`, the `/data/clients/phonetic-chess/pg:/var/lib/postgresql/data` volume, both `backup.postgres` labels, `POSTGRES_PASSWORD: ${DB_PASSWORD:?`; `${DB_PASSWORD:?` appears exactly 3 times (db, `migrate` `PGPASSWORD`, backend `DATABASE_URL`); the file has 0 `phonetic:phonetic@`, 0 `POSTGRES_PASSWORD: phonetic`, 0 `PGPASSWORD: phonetic`; `backend` has `LLM_BASE_URL: http://llm:8080/v1`, `networks: [default, llm]`, `condition: service_completed_successfully`, `restart: unless-stopped`, 0 `command:`; `migrate` has `dockerfile: db.Dockerfile` (once in the file), `ON_ERROR_STOP=1`, `-1` (matched as its own word, `(?<!\S)-1(?!\S)`), `-f /docker-entrypoint-initdb.d/01-schema.sql`, `condition: service_healthy`, `restart: "no"`; `frontend` has `restart: true`, `restart: unless-stopped`; the top-level `networks:` slice has `external: true` under `llm:`; 0 `secrets:`.
+- **G4** `test_compose_files.py`, `compose.dev.yaml`: has `"127.0.0.1:8091:80"`; backend has `LLM_BASE_URL: http://10.0.2.2:8080/v1` and `networks: !override [default]`; db volumes name `db_data`, and the top-level `volumes:` slice has `db_data:`; 0 `/data/clients`, 0 `8090`, 0 `llm:8080`, 0 `external:`; every published port starts `"127.0.0.1:`. One test function asserts that none of `docker-compose.yml`, `docker-compose.prod.yml`, `compose.override.yaml`, `docker-compose.override.yml` exists, so it fails as a whole today.
+- **G5** `test_ci_workflow.py` moved to the new spec: jobs `== ["test"]`; 0 `id-token`, 0 `${{`, 0 `DEPLOY_ENABLED`, 0 `ci-deploy`; 3 `uses:` lines (was 4), each pinned to 40 hex; header triggers and `contents: read` as today; the test job still runs the 6 Verify needles and the auto-port testdb line. Removed with the job they test: `test_only_deploy_can_ask_for_an_oidc_token`, `test_deploy_waits_for_tests_and_is_off_until_enabled`, `DEPLOY_IF`. `test_expressions_only_map_repo_variables_into_env` becomes "0 lines contain `${{`".
+- **G6** `test_no_aws_no_groq.py`: 0 files at `scripts/deploy.sh`, `scripts/ci-deploy.sh`, `backend/tests/test_deploy_script.py`, `backend/tests/test_ci_deploy_script.py`, `backend/tests/test_groq_key_file.py`. Case-insensitive count 0 of `groq`, `parameter store`, `caddy`, `duckdns`, `docker-compose`, `\bec2\b`, `\baws\b`, `\bssm\b` in: `backend/controller/`, `backend/controller_operations/`, `backend/queries/`, `backend/scripts/`, `backend/*.py`, every text file under `frontend/` except `node_modules/`, `dist/`, `package-lock.json`, `*.test.*` and `*.png`, `compose.yaml`, `compose.dev.yaml`, `.env.example`, `.github/workflows/ci.yml`, `README.md`, `docs/project.md`, `docs/architecture.md`, `docs/gotchas.md`.
+- **G7** `test_secrets_stay_server_side.py`: the `frontend` block of `compose.yaml` has 0 `env_file`, 0 `DB_PASSWORD`, 0 `LLM_API_KEY`; non-test files under `frontend/src/` plus `frontend/index.html` have 0 of either name; in `llm.py`, exactly 2 lines contain `LLM_API_KEY` (its definition and the `OpenAI(` argument) and exactly 1 line contains `api_key` (that argument); `.env.example`'s uncommented non-blank lines are exactly `["DB_PASSWORD="]`.
+
+Regression checks (pass before and after):
+- **R1** fast tier, no database: `CallLog.add_attempt(..., usage=U)` where `U` has `prompt_tokens=N`, `completion_tokens=M`, `completion_tokens_details=None`; `attempt_rows[0]` has `reasoning_tokens is None`, `prompt_tokens == N`, `completion_tokens == M`. (`test_llm_call_log.py:661` covers no `usage` at all, not this.)
+- **R2** `backend/Dockerfile` contains `"-w", "1"` exactly once.
+- **R3** `test_public_repo.py` walks the repo with `os.walk` (no `git`), skipping `.git`, `.claude/worktrees` (other checkouts), `node_modules`, `.venv`, `dist`, `__pycache__`, `.pytest_cache`, gitignored `.env` files (not in git) and binary files (`*.png`, and `*.svg`, whose path data looks like IP addresses). Over every file, `plans/` included: every IPv4 match (octets 0-255) is in {`127.0.0.1`, `0.0.0.0`, `10.0.2.2`, `172.17.0.2`}, and 0 matches of each `PRIVACY_EXTRA_NEEDLES` entry (Design 6). Over every file except `plans/` and itself: 0 `tailscale`, 0 `\.ts\.net\b`. Prints only counts. Runs after `handoff.md` is rewritten.
+- **R4** integration tier, already exists: `test_llm_call_schema.py::test_applying_schema_sql_again_changes_nothing` runs `cur.execute(schema_sql)` twice with no parameters; each such call is one simple-query message, which Postgres runs as one implicit transaction (C4 confirms the psycopg path in installed source). It shows `-1` is safe for this file and must keep passing.
+
+## Checks (not pytest; output goes in the PR body)
+
+- **C1** As `dev`, with `docker compose version` pasted: `docker compose -f compose.yaml -f compose.dev.yaml config --format json` shows 1 published port (`127.0.0.1`, `8091`), no network with `external: true`, no `/data/clients` path. `docker compose -f compose.yaml config --format json` (scratch `DB_PASSWORD`) passes `deploy-app`'s port check script with no "Refusing", shows `llm` as external and the `db` bind source `/data/clients/phonetic-chess/pg`. The PR says these three apps-only parts are first exercised by the first apps deploy (admin step 7).
+- **C2** Dev run, after Verify, before the PR. Start from an empty dev volume: `docker compose -f compose.yaml -f compose.dev.yaml down -v` first (project `phonetic-chess-dev` only; its volume is this feature's throwaway, never the old `db_data` volume or any other project's). Then `up -d --build` on 8091 with the backend on `http://10.0.2.2:8080/v1`. `migrate` exited 0; 5 tables exist. Through `http://127.0.0.1:8091/api` (curl or browser), a single-player game: at least 1 human move and 1 AI move. From dev's own db: the AI ply's `llm_calls` row has `outcome = 'ok'` and `chosen_uci` equal to `moves.uci`; python-chess on `pre_move_fen` lists that uci as legal (True); `ai_line` or `tone_summary` non-NULL (a fallback leaves them NULL). A second `up -d` re-runs `migrate` (new exit time, code 0). Recreating the backend restarts the frontend, and `GET /api/sessions/nope` then answers 404, not 502. Then `down`.
+- **C3** Privacy grep over added lines, excluding `plans/` and `backend/tests/test_public_repo.py` (both hold the pattern words themselves; R3 covers them): `git diff main...HEAD -- . ':(exclude)plans' ':(exclude)backend/tests/test_public_repo.py' | grep -E '^\+' | grep -nEi` with the IPv4, `tailscale`, `\.ts\.net`, `gsk_`, `sk-[A-Za-z0-9]{16,}` and `(api[_-]?key|password|token)\s*[:=]\s*[A-Za-z0-9_-]{12,}` patterns, plus one alternation built at run time from `PRIVACY_EXTRA_NEEDLES`. Only the allowed IPs may appear; the PR shows the count of extra needles, never the values.
+- **C4** SDK and psycopg source facts in Design 3 and R4, read in the Docker venv; file and line in the PR.
+
+## Assumptions
+
+- A1 8091 is free on dev's loopback; the build checks with `ss -ltn` and picks the next free port above 8090 if not.
+- A2 Health URL is `http://127.0.0.1:8090/` (nginx answers 200). deploy-watch needs a 2xx and no backend route answers 2xx without side effects, so this checks nginx only.
+- A3 `DB_PASSWORD` is URL-safe (hex), since it goes into `DATABASE_URL`.
+- A4 `apps`, `/home/apps/stacks/...`, `/data/clients/...`, `/etc/homeserver-pipeline/projects.conf`, `deploy-app`, `deploy-watch` stay in README: needed for the steps, and not a way to reach the box. The PR body repeats this.
+- A5 `LLM_REASONING_EFFORT=off` is the default; `high` turns thinking on.
+- A6 New error text: "The AI is unavailable right now, please try again in a moment".
+- A7 Production data on EC2 is not moved (user decision).
+- A8 With no public host, the absolute Open Graph and Twitter image/URL tags are removed, not repointed. Link previews lose their image.
+- A9 Whether apps' Docker is rootless was not checked (dev cannot see it). An `apps`-owned data dir works either way.
+- A10 `backend` keeps `env_file: .env` as the template does; G7 keeps secret names out of the frontend.
+
+## Out of scope (to `BACKLOG.md`)
+
+- A backend health route that checks the database, for a deeper deploy-watch check.
+- Moving `plans/` history off Groq names; `.claude/` agent settings that mention Groq hosts.
+- Rate limiting and open CORS (unchanged).
+- `claude-haiku` (shelved; branch untouched).
+- `frontend/public/og-image.png` still shows the old host in its pixels; re-render from the edited SVG or delete it.
+
+## Open questions
+
+No dependency change, nothing reachable beyond localhost, no data migrated or deleted.
+
+- Q1 (privacy): closed by the main session, 2026-12-25. The split-name example in `## Review round 1`, invariants #1, is replaced with placeholders, and the work moved to a fresh branch so no commit with the name is pushed.
+
+## Review round 1
+
+_Merged by the main session from three lens files. The admin user name and the SSH alias are written as `<admin user>` and `<ssh alias>`: the repo is public (invariants #1)._
+
+### invariants
+
+1. **high.** Plan, Gates R3, Checks C3, Design 4 new invariant 2. The plan breaks its own public-repo invariant. R3 lists `<admin user>` (the admin user) and `<ssh alias>` (the SSH alias, per `/home/dev/SERVER.md`) as literals, and `plans/homeserver-qwen.md` is already committed (875de8e). The R3 test file will hold the same literals. They are in git, and the branch gets pushed. C3 greps all added diff lines, so it matches the plan, this review and the R3 test file. It can never come out clean. Fix: R3 builds each needle from fragments at run time (for example `"<first half>" + "<second half>"`; the literal pieces were removed by the main session, repo is public). Describe the needles in the plan in words, not literals, and rewrite the committed plan lines. Run C3 with `-- . ':(exclude)plans'`, and exclude the gate file or fragment its needles.
+
+2. **medium.** Design 1 `db` healthcheck ("as today") plus Design 2 `migrate`. `pg_isready -U phonetic -d phonetic_chess` has no `-h`, so it uses the unix socket (`docker-compose.yml:23`). During first-run init, the postgres entrypoint's temporary server listens on the socket only. The check can pass before TCP is up. `migrate` then runs `psql -h db` and fails. `ON_ERROR_STOP` makes it exit non-zero, `service_completed_successfully` is never met, and the first deploy on the empty `/data/clients/phonetic-chess/pg` fails. Fix: the `db` healthcheck uses `pg_isready -h 127.0.0.1 -U phonetic -d phonetic_chess`. Add that string to G3.
+
+3. **medium.** Design 5 step 3. `sudo mkdir -p /data/clients/phonetic-chess/pg` creates a root-owned directory. The stack runs as `apps` through `deploy-app` (`/usr/local/sbin/deploy-app`, `as_apps docker compose up`). If apps' Docker is rootless (as dev's is), the postgres container cannot write a host-root-owned bind mount, and init fails with "permission denied". Fix: say `sudo install -d -o apps -g apps` (or `chown` after). Also state that `/data/clients/phonetic-chess` must exist and be writable by `apps`.
+
+4. **medium.** Design 4 Docs list and G6 scope. `frontend/index.html` (lines 15, 21, 34) and `frontend/public/og-image.svg:60` name the retired `phoneticchess.duckdns.org` host. G6 scans only `frontend/src/` non-test files. Neither file is in the plan. The shutdown leaves dead og:url and og:image links, and G6 passes with `duckdns` still in the tree. The plan cannot name a replacement URL: the repo is public and no new public host is decided. Fix: remove the absolute `og:url`, `og:image` and `twitter:image` tags and the hostname text in the SVG, or make them relative. Add `frontend/index.html` and `frontend/public/` to G6. Log it as an assumption.
+
+5. **medium.** G3, service split at `^  (\w+):$`. Run over the whole file, this also matches `  llm:` under top-level `networks:` (and `  db_data:` in `compose.dev.yaml`). "Services are exactly `[db, migrate, backend, frontend]`" fails by construction. The gate would fail for the wrong reason and could not go green without a relaxation. Fix: slice the text from `^services:$` to the next line matching `^\S`, then split. Say so in G3.
+
+6. **medium.** Invariant "`migrate` applies `schema.sql` before the backend starts, on every deploy" has no behavioural gate. G3 only checks strings (shape, not invariant: AGENTS "Assert the invariant, not the shape"). C2 is manual and unfrozen. Also, `psql -f` without `-1` runs `schema.sql` outside a transaction. `backend/schema.sql` lines 45-46 and 105-106 are `DROP CONSTRAINT` then `ADD CONSTRAINT`, so an error between them (now every deploy, not once) leaves a live table without its CHECK. Fix: add `-1` to the `migrate` command and to G3. Add an integration-tier test: apply `schema.sql` twice with `psql -1` to the throwaway DB, assert exit 0 and the same table set.
+
+7. **low.** Design 1 omits `restart:` for `backend` and `frontend`. The template sets `restart: unless-stopped`. After a host reboot, only `db` returns. Fix: add `restart: unless-stopped` to both. Keep `restart: "no"` on `migrate`. Assert it in G3.
+
+8. **low.** New invariant 1, "DB password comes only from `.env`". G3 checks `POSTGRES_PASSWORD: ${DB_PASSWORD:?` and 0 `phonetic:phonetic@`. It does not check that `migrate`'s `PGPASSWORD` and `backend`'s `DATABASE_URL` use `${DB_PASSWORD:?`. Fix: add both to G3, plus 0 `PGPASSWORD: phonetic`.
+
+9. **low.** New invariant "Dev first" has no gate. It is a process rule, and C2 (manual) is its only check. Fix: say in the invariant that the PR body (C2 output) is the check, so it is not read as gated.
+
+10. **low.** New invariant 1 says `db` data lives under `/data/clients/phonetic-chess/`, but `compose.dev.yaml` uses a named volume. Fix: scope the invariant to `compose.yaml` in words, as G3 does.
+
+12. **medium.** Design 4 invariant rewrite 3 (CI/deploy). The old invariant also says the deploy "never reads, prints or changes `backend/.env`", "never prints environment, compose config or container logs", and "at most one deploy runs on the box at a time". The replacement keeps none and does not list them as dropped. Changing or removing an invariant is Stop-and-ask, and only the listed rewrites are approved. Fix: list each dropped clause in the rewrite list with its reason (deploy script gone; deploy-watch's `flock` serialises deploys), or keep "never printed" for `DB_PASSWORD` and `LLM_API_KEY`. (From scope #3.)
+
+13. **medium.** Design 1 `backend`, `env_file: .env`, against the rewritten secrets invariant. The whole stack `.env` (incl. `DB_PASSWORD` and any future key) goes into the backend environment, and no gate keeps `LLM_API_KEY` and `DB_PASSWORD` out of the frontend, bundle or logs. Fix: pass only `LLM_*` and `DB_PASSWORD` through `environment:` and drop `env_file`, or add one fast-tier test: the `frontend:` block has 0 `env_file`, 0 `DB_PASSWORD`, 0 `LLM_API_KEY`; non-test `frontend/src` has 0 of both. (From scope #4 and gates #5.)
+
+14. **low.** G3 and G4 count raw text, comments included. The planned header comment and the dev file's "collides with apps' 8090" rationale would trip G4's 0 `8090`. Fix: every text gate drops lines whose first non-blank character is `#` before counting. (From gates #3.)
+
+15. **low.** G3 password rule (extends 8). Assert `${DB_PASSWORD:?` exactly 3 times (db, `migrate` `PGPASSWORD`, backend `DATABASE_URL`), and that `migrate` has `dockerfile: db.Dockerfile`. (From gates #6.)
+
+16. **low.** Dev-override invariants (published port only on 127.0.0.1, no `external:`) have no gate beyond two strings. Fix: G4 also asserts 0 `external:`, `networks: !override [default]` under backend, and `db_data` in db volumes. (From gates #4, scope #7.)
+
+17. **low.** G6 patterns miss `docker-compose` and the paths `backend/scripts/`, `backend/tests/stub_bin.py`. Stale names remain (`.env.example:6`, `docs/architecture.md:45,483`, `llm.py:11`, `testdb.sh` header). Fix: add them. (From scope #5.)
+
+SAME AS gates #1 = my 5. SAME AS gates #2 = my 4. SAME AS scope #1 = my 2. SAME AS scope #2 (first half, directory ownership) = my 3. SAME AS gates #7 = my 1 in part (C3 matches the new test file's literals).
+
+DISPUTE gates #7: "R3 skips `plans/`". The committed plan already holds `<admin user>` and `<ssh alias>`, so skipping `plans/` hides a real leak. Fix the plan text (my 1) and let R3 scan `plans/` too.
+
+DISPUTE scope "Checked, no finding: Public repo": the plan's R3 text puts the admin user and SSH alias in git, in a file already committed (my 1).
+
+11. **low.** A4 puts `apps`, `/home/apps/stacks/...` and `/etc/homeserver-pipeline/projects.conf` in the public README. The new invariant forbids "an SSH alias or user". A4 decides this alone. Fix: keep it, but log it as an assumption in the PR body. R3 should also scan `frontend/index.html`, `frontend/public/` and `BACKLOG.md`.
+
+### gates
+
+1. HIGH. G3, "split into services at `^  (\w+):$`". The top-level `networks:` block puts `  llm:` at two spaces, so the splitter reads it as a fifth service. "Services are exactly [db, migrate, backend, frontend]" cannot pass on a correct compose.yaml. The same happens in compose.dev.yaml with `  db_data:`. The builder will be tempted to loosen the assert. Fix: say in the plan that the split covers only the lines between `services:` and the next column-0 key, and that `networks:` and `volumes:` are read separately.
+
+2. MEDIUM. G6 scope vs Goal 4 and the privacy invariant. G6 scans only non-test files under `frontend/src/`. `frontend/index.html` (3 hits: og:url, og:image, twitter:image) and `frontend/public/og-image.svg` (1 hit) name `phoneticchess.duckdns.org`, the retired AWS host. Design 4 does not list them either, so the work is missing and so is its gate. Fix: add both files to Design 4 (drop or neutralise the absolute URLs). Widen G6 to all of `frontend/` except `node_modules`, `package-lock.json` and `*.test.*`.
+
+3. MEDIUM. G3 and G4 count raw text, comments included. The plan puts a header comment in compose.yaml. The plan's own dev-file rationale says "never collides with apps' 8090", which would trip G4's "0 `8090`". A comment such as "no ports:" or "no secrets:" would trip G3's 0-counts. ci.yml's header carries the same risk for G5's `id-token`, `DEPLOY_ENABLED` and `ci-deploy` counts. Fix: state that every text gate drops lines whose first non-blank character is `#` before counting. Also say how "published port" lines are found. They need a rule that works for block lists and for the `!override [..]` flow list in the dev file.
+
+4. MEDIUM. Dev override semantics have no pytest gate. G4 checks only two strings and four absences. Nothing asserts `backend.networks: !override [default]`, that the `llm` external network is removed, that `db_data` replaces the `/data/clients` bind, or that `LLM_BASE_URL` is `10.0.2.2` under backend. C1 checks this, but by hand, so CI never sees it. Fix: add to G4: 0 `external:`; `networks: !override [default]` under backend; `db_data:` in db volumes and in top-level `volumes:`; `LLM_BASE_URL: http://10.0.2.2:8080/v1` under backend. Keep C1 as the real-Compose proof.
+
+5. MEDIUM. No gate for the rewritten secrets invariant. `LLM_API_KEY` and `DB_PASSWORD` replace `GROQ_API_KEY`, but nothing asserts they stay out of the frontend and the logs. The backend gets the whole stack `.env` through `env_file`. Fix, one fast-tier test: the `frontend:` block of compose.yaml has 0 `env_file`, 0 `DB_PASSWORD`, 0 `LLM_API_KEY`; `frontend/src` (non-test) has 0 `LLM_API_KEY` and 0 `DB_PASSWORD`; no logger line in `llm.py` interpolates `_client.api_key` or `LLM_API_KEY`. If the last is out of scope, drop it and say so.
+
+6. MEDIUM. G3 is thin on `migrate` and on the password rule. It does not assert `migrate`'s `build` (context `./backend`, dockerfile `db.Dockerfile`). Without that, `migrate` could use the plain image, which has no schema file, and G3 would still pass. It asserts `${DB_PASSWORD:?` only for `POSTGRES_PASSWORD`. Fix: assert `dockerfile: db.Dockerfile` appears once, under `migrate`, and `${DB_PASSWORD:?` appears exactly 3 times (db, migrate `PGPASSWORD`, backend `DATABASE_URL`). Add an assert on `.env.example`: one uncommented `DB_PASSWORD=` line with an empty value, and 0 uncommented lines of the form `KEY=value` that look like a real secret. G6 only checks that file for `groq`.
+
+7. MEDIUM. R3 is narrower than the invariant it guards. The invariant says "Git never holds" an IP, hostname or SSH alias. R3 scans a fixed file list plus `handoff.md`, and misses `.claude/`, `backend/tests/`, `plans/`, `frontend/index.html`. C3 covers added lines only, and will itself match the literals in the new test files (`tailscale`, `<admin user>`), which contradicts "only the 3 allowed IPs may appear". Fix: R3 walks the repo with `os.walk`, skipping `.git`, `node_modules`, `.venv`, `plans/` and its own file. Do not shell out to `git`: python:3.12-slim has none. Run it after `handoff.md` is rewritten. Tell C3 to exclude the new test file.
+
+8. MEDIUM. R1 is described as an `llm_call_attempts` row, which needs the database, but the plan says all gates are fast tier. The existing test at `test_llm_call_log.py:661` covers `usage=False` (no usage at all), not usage with `completion_tokens_details=None`, so R1 is new. Fix: write R1 against `CallLog.add_attempt` and `attempt_rows[0]`, no database. Assert `reasoning_tokens is None`, `prompt_tokens == N`, `completion_tokens == M` from the fake.
+
+9. LOW. G1 asserts `_client.api_key` "non-empty". That is the shape, not the value. Fix: `== "not-needed"`. Add a case with `LLM_API_KEY=""` that also gives `"not-needed"` (the `or` branch). Add a case with `LLM_REASONING_EFFORT=high` where the constant and `CallLog.call_record()["reasoning_effort"]` both equal `"high"`, since the plan says the column keeps recording it.
+
+10. LOW. G2 `model == llm.LLM_MODEL` compares a value with itself and passes today. Fix: compare with the literal `"qwen4-35b-a3b"`. State how `explain_move_with_llm` gets its fake: it has no client override, so the test must `monkeypatch.setattr(llm, "_client", fake)`. "(3 calls)" is unclear; say "one call each, 3 total".
+
+11. LOW. G4 absence of `compose.override.yaml` and `docker-compose.override.yml` already passes today. If parametrised they become gates that pass before the work. Fix: keep all four absences in one test function, so it fails as a whole today (`docker-compose.yml` and `docker-compose.prod.yml` exist).
+
+12. LOW. G5. Existing `test_expressions_only_map_repo_variables_into_env` (test_ci_workflow.py:95-100) asserts the expression list is non-empty. After the deploy job goes there are 0 expressions, so it fails for the wrong reason. The plan's "old deploy asserts are removed" does not name it. Fix: say it flips to "0 `${{`", and the `== 4` `uses:` count (line 82) becomes 3.
+
+13. LOW. R2 only checks the Dockerfile. Nothing stops `compose.yaml` from adding a `command:` on `backend` that changes the worker count. Fix: add "backend block has 0 `command:`" to G3.
+
+14. LOW. Run-anywhere. The gates read the whole repo (`REPO_ROOT` is `parents[2]` of `tests/stub_bin.py`). The Docker recipe must mount the repo root, not `backend/`, or G3-G6 and R3 fail with "missing file". No gate needs `git`, a YAML library or the network, so they can run in python:3.12-slim and on the Actions runner. Fix: say "repo root mounted" in Design 6.
+
+15. LOW. C2 and the apps path. The dev override swaps the three things that make the apps stack different (the `llm` network, the `/data/clients` bind mount, the `http://llm:8080/v1` URL). Dev never runs them, so the first real exercise is after merge, by deploy-watch. Fix: C1 also checks `docker compose -f compose.yaml config --format json` shows `llm` as external and the `db` bind path; the PR body says the first apps deploy is the proof for these three.
+
+#### Cross-check additions
+
+16. HIGH (from invariants #1). R3 and C3 are self-defeating. R3's test file holds the literals `<admin user>` and `<ssh alias>`, and `plans/homeserver-qwen.md` already holds them in git. C3 greps all added lines, so it can never come out clean, and the public-repo invariant is broken by its own gate. This also sharpens my #7. Fix: build the needles from fragments at run time, describe them in words in the plan, and exclude `plans/` from C3.
+
+17. MEDIUM (from invariants #2, scope #1). G3 pins the healthcheck "as today", but `pg_isready -U phonetic -d phonetic_chess` has no `-h`, so on a first start it checks the unix socket, not TCP. `migrate` uses `psql -h db`. On an empty data dir the first deploy can fail. No gate or check covers a fresh volume. Fix: G3 asserts `pg_isready -h 127.0.0.1` in the `db` block. Add a C2 step that starts from `down -v`.
+
+18. MEDIUM (from invariants #6). The migrate invariant is asserted by string only, and `psql -f` without `-1` is not atomic. `schema.sql` has DROP CONSTRAINT then ADD CONSTRAINT pairs, so a failure between them leaves a table without its CHECK on every deploy. Fix: G3 asserts `-1` in the `migrate` command. Add one integration test that applies `schema.sql` twice with `psql -1` to the throwaway DB, asserting exit 0 and an identical table set (5 tables plus the `llm_call_metrics` view).
+
+19. LOW (from invariants #7, #8). G3 does not assert `restart: unless-stopped` on `backend` and `frontend`, or `PGPASSWORD`/`DATABASE_URL` using `${DB_PASSWORD:?`. The second is already in my #6; add `restart` and 0 `PGPASSWORD: phonetic`.
+
+20. LOW (from scope #5). G6 does not match `docker-compose` and does not scan `backend/scripts/` or `backend/tests/stub_bin.py`. `.env.example:6`, `docs/architecture.md:45,483` and `testdb.sh` name the old compose files. Fix: add `docker-compose` to G6 patterns, and scan `backend/scripts/`. Do not scan `stub_bin.py` for `aws`; its docstring is already in Design 4.
+
+21. LOW (from scope #4). If the builder drops `env_file` as scope #4 suggests, my #5 still stands. G3 should then assert 0 `env_file` in `backend` and that `environment:` carries only the named keys.
+
+SAME AS invariants #5: my #1 (service split). SAME AS invariants #4: my #2 (duckdns files in `frontend/`). SAME AS scope #2 / invariants #3: my #15 (apps path unexercised) and its fix, plus a `chown` of the data dir. SAME AS invariants #11: my #7 (R3 scan list should add `frontend/index.html`, `frontend/public/`, `BACKLOG.md`).
+
+DISPUTE scope #8: `10.0.2.2:55432` reaching a host-loopback port from a dev container is the documented path (`/home/dev/SERVER.md` uses the same address for the LLM bound on 127.0.0.1:8080). It is not an unstated assumption. The Node pin is fair.
+
+### scope
+
+(Written by the main session from the scope grader's report: the grader had no file-create tool.)
+
+0 high, 3 medium, 5 low.
+
+#### Medium
+
+1. **`migrate` can fail on a fresh data directory.** Design 2 runs psql over TCP (`-h db`) once `db` is `service_healthy`; the healthcheck is today's `pg_isready -U phonetic -d phonetic_chess`, over the unix socket (`docker-compose.yml:22-26`). On first start of an empty data dir the entrypoint runs a temporary socket-only server, so `pg_isready` can pass before TCP is up; `migrate` exits non-zero, `backend` never starts, the first deploy fails. Not covered by G3/C1/C2 (C2 may run on a volume that already has data). Fix: TCP healthcheck (`pg_isready -h 127.0.0.1 -U phonetic -d phonetic_chess`) or a retry loop in `migrate`; add a C2 step from a wiped dev volume (`down -v` first); G3 asserts the healthcheck line.
+2. **The `apps` stack is never exercised before merge, and admin step 3 is probably wrong.** Step 3 says `sudo mkdir -p /data/clients/phonetic-chess/pg`. `apps` runs rootless Docker; `postgres:16-alpine` runs as uid 70, mapped to a sub-uid; a root-made dir is not writable by it. The template uses `postgres:17` (Debian, uid 999) and does not say how the dir is made. The bind mount, the external `llm` network, `http://llm:8080/v1` and the postgres uid are first exercised after merge. Fix: make the dir as `apps` or let Docker create it, say what to check; or use the Debian image like the template. Add a first-deploy checklist (README and `handoff.md`): `docker compose ps`, curl to 8090, one AI move. Say in the PR that C1/C2 cannot cover the apps path.
+3. **Invariant rewrites silently drop clauses.** The old CI/deploy invariant also says "never reads, prints or changes `backend/.env`", "never prints environment, compose config or container logs", "at most one deploy runs at a time". The Design 4 replacement keeps none. Fix: list these removals in the rewrite list with the reason (deploy script gone; deploy-watch's `flock` serialises deploys), or keep "never printed" for `DB_PASSWORD` and `LLM_API_KEY`.
+
+#### Low
+
+4. **Root `.env` goes into the backend container in full.** `env_file: .env` injects `DB_PASSWORD` and any future keys. Fix: use `environment:` entries only (`LLM_API_KEY: ${LLM_API_KEY:-}` etc.) and drop `env_file`. (The backend build context is `./backend`, so `.env` is not in the image.)
+5. **Stale references not all gated.** `.env.example:6` names `docker-compose.yml`; `docs/architecture.md:45`, `:483` name `docker-compose.yml`/`docker-compose.prod.yml`; `llm.py:11` Parameter Store comment; `testdb.sh` header says "compose stack"; `ci.yml:1-2,58` AWS header and comments. G6 does not scan for `docker-compose` and does not include `backend/scripts/`. Fix: add `docker-compose` to G6's patterns; add `backend/scripts/` and `backend/tests/stub_bin.py` to its scan.
+6. **Health URL checks nginx only (A2).** `http://127.0.0.1:8090/` returns 200 with `backend` down; deploy-watch only logs. Fix: keep it, state the limit in README and `handoff.md`.
+7. **The dev override leaves things unproven.** Design 1 hedges on the `!reset`/`!override` form for the top-level `llm` network, and assumes `depends_on ... restart: true` with `service_completed_successfully` runs under rootless Compose 2.40.3. Fix: C1's `config --format json` is the proof; paste `docker compose version` in the PR; G4 asserts `compose.dev.yaml` has no top-level `external:` line.
+8. **Verify in a container carries unstated assumptions.** Design 6 reaches the test db at `10.0.2.2:55432`; testdb publishes on `127.0.0.1:55432`. Fix: check or document that this is reachable; else use `--network host` (or share the db container's network). Pin node to CI's version.
+
+#### Cross-check (after reading the invariants and gates files)
+
+- SAME AS invariants #2: finding 1 (healthcheck over the unix socket, `migrate` over TCP).
+- SAME AS invariants #3: finding 2 (root-owned `mkdir` under rootless `apps` Docker).
+- SAME AS gates #15: finding 2 (apps path never exercised before merge).
+- SAME AS gates #14 / mine 8: the container recipe must mount the repo root; add to finding 8.
+- Missed by scope, seen by others, confirmed: `frontend/index.html` (lines 15, 21, 34) and `frontend/public/og-image.svg:60` still name the retired duckdns host (invariants #4, gates #2). Medium. Not in Design 4 and not in G6's scan, so the "no AWS/Caddy/duckdns" Goal is not met. Fix as they say: drop or make relative the og:url, og:image, twitter:image tags and the SVG text; widen G6 to `frontend/` minus `node_modules`, lockfile, tests.
+- Missed by scope, confirmed: `psql -f` without `-1` (invariants #6). Medium. `schema.sql` DROP then ADD CONSTRAINT would now run on every deploy and a mid-run error leaves a table without its CHECK. Fix: `-1` in `migrate`, assert it in G3.
+- Missed by scope, confirmed: `backend` and `frontend` have no `restart: unless-stopped` (invariants #7). Low. After a host reboot only `db` returns. Fix: add it and assert in G3.
+- Missed by scope, confirmed (high, invariants #1): R3 and C3 name the admin user and the SSH alias as literals, and `plans/homeserver-qwen.md` (committed in 875de8e) already holds them in a public repo. This breaks Goal 7 / the plan's own public-repo invariant. Fix: build the needles from fragments in the test, describe them in words in the plan, rewrite the committed plan lines, exclude `plans/` from C3.
+- Overlap with finding 4: gates #5 (secrets gate) asks for tests that `DB_PASSWORD` / `LLM_API_KEY` stay out of the frontend block. Same fix path: prefer `environment:` entries on `backend` and no `env_file`.
+- DISPUTE invariants #11: A4 is already logged in the plan's Assumptions list, so it is not an unlogged decision. Keep only the note that the PR body repeats it. Severity should be dropped, not raised.
+- DISPUTE gates #7: "R3 walks the repo, skipping `plans/`" conflicts with invariants #1, which says the committed plan holds the literals. Skipping `plans/` hides that; the plan lines must be rewritten, not only skipped.
+- DISPUTE gates #3 (partly): stripping `#` comment lines is right, but the dev-file example is wrong as written: G4's "0 `8090`" is a risk only if the dev header comment says it; the simpler fix is to keep that comment free of the number. Either fix is fine.
+
+#### Checked, no finding
+
+- Stop-and-ask: no dependency change, every published port on 127.0.0.1, no data migrated or deleted, rewrites recorded as approved.
+- Public repo: no host IP, hostname, SSH alias or key planned; README uses `<your-ssh-alias>`; allowed IPs 127.0.0.1, 0.0.0.0, 10.0.2.2; A4 keeps `apps` and `/home/apps/stacks`.
+- Rename: references in tests and scripts are in files the plan deletes; docs covered by the rewrite list (see 5).
+- `compose.yaml` against `deploy-app`: port check passes; has `name:`, limits, labels.
+- nginx and frontend build args need no change. `GameView.jsx:274` covered.
+
+## Decisions round 1
+
+### invariants
+
+1. **Applied another way.** Needles come from the env var `PRIVACY_EXTRA_NEEDLES`, not fragments: a split name is still the name in git (Design 6). The plan body already uses placeholders. C3 excludes `plans/` and R3's file; R3 scans `plans/` for IPs and the env needles. The review's own fragment example is Open question Q1.
+2. **Applied.** `db` healthcheck `pg_isready -h 127.0.0.1 ...`, asserted in G3; C2 starts from an emptied dev volume.
+3. **Applied.** Admin step 3 is `sudo install -d -o apps -g apps` for both dirs; A9 says apps' Docker mode was not checked.
+4. **Applied.** Verified `frontend/index.html:15,21,34` and `og-image.svg:60`. The six image/URL tags are removed, the SVG line deleted, G6 scans `frontend/`; A8; `og-image.png` (host baked into pixels, checked) to BACKLOG.
+5. **Applied.** G3/G4 slice `services:` to the next column-0 key (text rules above G1).
+6. **Applied another way.** `-1` added to `migrate` and asserted in G3. The asked-for test already exists: `test_llm_call_schema.py:248` applies `schema.sql` twice and passes today, so it is R4, not a gate. The test image has no `psql` anyway. `migrate` itself is proven by C2.
+7. **Applied.** `restart: unless-stopped` on `backend` and `frontend`, in G3.
+8. **Applied.** G3: `${DB_PASSWORD:?` exactly 3 times, 0 `PGPASSWORD: phonetic`.
+9. **Applied.** "Dev first" says its check is the C2 output in the PR body.
+10. **Applied.** Invariant scoped to `compose.yaml` in words.
+11. **Applied.** A4 was already logged; it now names `projects.conf` and says the PR repeats it. R3 walks the whole repo, so `frontend/index.html`, `frontend/public/` and `BACKLOG.md` are covered. The invariant now names "the admin account's user name", not any user, since `apps` must appear.
+12. **Applied.** Each dropped clause is listed with its reason. This stays inside the user-approved rewrite of an invariant that names Parameter Store. Verified `/usr/local/sbin/deploy-app:27-48` (config piped to the port check, only `compose ps` printed) and `deploy-watch:64` (`flock`).
+13. **Applied another way.** `env_file` stays. Listing keys as `${LLM_X:-}` would pass empty strings, and `llm.py` does `int(os.environ.get("LLM_TIMEOUT", "30"))`, which fails on `""`. G7 keeps both secret names out of the frontend block, `frontend/src` and `index.html`, and limits `api_key` in `llm.py` to the constructor (A10).
+14. **Applied.** Comment lines are dropped before counting, and compose comments never name a port.
+15. **Applied.** In G3: 3 × `${DB_PASSWORD:?`, `dockerfile: db.Dockerfile` once, under `migrate`.
+16. **Applied.** G4: 0 `external:`, `networks: !override [default]` and the 10.0.2.2 URL under backend, `db_data` in db volumes and in top-level `volumes:`.
+17. **Applied.** G6 adds the `docker-compose` pattern and `backend/scripts/`. `stub_bin.py` is not scanned: its docstring fix is already in Design 4 (gates #20 agrees).
+- DISPUTE gates #7 (skip `plans/`): **upheld.** R3 scans `plans/` for IPs and the env needles. Word needles skip `plans/` because plans name those words on purpose.
+- DISPUTE scope "Public repo, no finding": **upheld**, see 1.
+
+### gates
+
+1. SAME AS invariants 5.
+2. SAME AS invariants 4.
+3. **Applied.** Comment rule, plus one published-port rule (a quoted `"(?:[\d.]+:)?\d+:\d+"`) that works for block and flow lists. Scope's partial DISPUTE: both fixes taken.
+4. **Applied.** See invariants 16.
+5. **Applied another way.** G7. The logger part became line counts in `llm.py`: 2 lines with `LLM_API_KEY`, 1 with `api_key`.
+6. **Applied.** `dockerfile: db.Dockerfile` once, 3 × `${DB_PASSWORD:?`. G7: `.env.example`'s uncommented non-blank lines are exactly `["DB_PASSWORD="]`.
+7. **Applied another way.** R3 uses `os.walk` over the whole repo, `plans/` included (see the DISPUTE above), and C3 excludes the test file. Grep check: `frontend/public/icons.svg` path data matches the IPv4 regex, and `plans/ci-free-port.md:7` holds `172.17.0.2`. So R3 skips `*.svg` and allows that one bridge address. It also skips other checkouts, caches and gitignored `.env` files.
+8. **Applied.** R1 is fast tier on `CallLog.add_attempt` / `attempt_rows[0]`. Verified `llm.py:97-117` and `test_llm_call_log.py:661` (no-usage case only).
+9. **Applied.** `== "not-needed"`, plus an empty `LLM_API_KEY` case and a `high` case through `CallLog.call_record()`.
+10. **Applied.** Literal model and effort. Verified `explain_move_with_llm` calls the module `_client` (`llm.py:496`), so the fake is monkeypatched. "One call each, 3 total".
+11. **Applied.** All four absences in one test function.
+12. **Applied.** Verified `test_ci_workflow.py:82` (`== 4`) and `:95-100`. The plan names the removed and flipped tests.
+13. **Applied.** G3: backend has 0 `command:`.
+14. **Applied.** Design 6 mounts the repo root at `/repo`.
+15. **Applied.** C1 checks the apps config: `llm` external and the bind source. Admin step 7 is the first-deploy checklist, and the PR says so.
+16. SAME AS invariants 1.
+17. SAME AS invariants 2.
+18. SAME AS invariants 6.
+19. SAME AS invariants 7 and 8.
+20. SAME AS invariants 17.
+21. **Rejected.** Moot: `env_file` is kept (invariants 13). G7 covers the frontend side.
+- DISPUTE scope #8 (`10.0.2.2:55432` is fine): **settled by measurement.** Neither form: Verify uses `--network container:pc-test-db` and `127.0.0.1:5432`, already run on `main` (482 passed, 11 allowed skips).
+
+### scope
+
+1. SAME AS invariants 2. The `down -v` first step in C2 is applied, limited to project `phonetic-chess-dev`, whose volume is this feature's throwaway.
+2. **Applied.** Dir ownership (invariants 3), first-deploy checklist and PR note (gates 15). Not switched to the Debian image: `postgres:16-alpine` matches `db.Dockerfile`/testdb, and an `apps`-owned dir works for either uid.
+3. SAME AS invariants 12.
+4. SAME AS invariants 13.
+5. SAME AS invariants 17.
+6. **Applied.** README and `handoff.md` say the health URL checks nginx only.
+7. **Applied.** C1 pastes `docker compose version`, and G4 asserts 0 `external:`.
+8. **Applied another way.** Uses the main session's measured container form (see the gates DISPUTE). `node:20-alpine` matches CI's node 20.
+- DISPUTE invariants #11: **scope upheld.** A4 was already logged; no severity raise, only the PR repeat.
+- DISPUTE gates #7: **upheld**, as under invariants.
+- DISPUTE gates #3 (partly): both fixes taken (gates 3).
