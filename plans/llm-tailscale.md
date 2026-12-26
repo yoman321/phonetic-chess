@@ -269,3 +269,89 @@ DISPUTE invariants #2 (in part): an autouse fixture that raises `AssertionError`
 - scope #3: **Applied.** `.env.example` and the `docker-compose.yml` header give both dev values; Compose dev sets `LLM_BASE_URL=http://10.0.2.2:8080/v1` in `backend/.env`.
 - scope #5: **Rejected.** The Verify-in-Docker restore stays: homeserver has no venv or node, so the gates cannot run without it. The policy text stays: the user's "tailscale serve + ACL" decision needs the exact rule in README. C5's extra checks test commands the README gives. The Retiring list is optional cleanup for "Drop Groq fully". R2 and GameView stay, as the finding agrees.
 - Disputes: invariants' and scope's disputes of gates #2, and scope's of gates #3 and #4, are accepted (see above). Scope's dispute of invariants #2 is rejected: `ai_turn` catches every `Exception`, so a closed port alone hides a forgotten fake.
+
+## Review round 2
+
+Three lenses on the round 1 changes, cross-checked. Findings copied as written; `SAME AS` marks show duplicates, decided once.
+
+### invariants
+
+#### Review round 2, lens invariants
+
+Round 1 fixes checked against the plan body: all landed (root `.env` rule in change 2, G3 `.env` ban and `--force-recreate` ban, reworded tailnet exposure, R4, `real_llm_guard`, step 5, `SDK_MAX_RETRIES` 3). No new break found in Design 2, 4, 5 or in the deploy invariants.
+
+1. **Medium.** Invariant change 1 ("never in ... an API response") and R4. R4 passes before the work, and covers only 2 of the 3 error classes the code maps.
+   - `llm.py:364` and `:522` catch `APIConnectionError`, `APITimeoutError` and `APIStatusError`. R4 builds only the first two.
+   - A third path leaks too: `llm.py:392-393` and `:530-531` turn any other exception into `ValueError(str(e))`. That reaches the API as `llm_bad_response` with `detail=str(e)` (`sessions_ops.py:360,651`). An `httpx.InvalidURL` or `UnsupportedProtocol` on a mistyped `LLM_BASE_URL` puts the URL in its text.
+   - Fix: add two cases to R4. One is an `APIStatusError` built on the sentinel request. The other is a fake client that raises a plain exception whose text holds the sentinel URL. Assert 0 `sentinel` in the `detail` of `llm_unavailable` and `llm_bad_response` from `say_move` and `explain`. Move R4 out of "pass before and after" or say it is a guard, not a failing-first gate.
+
+2. **Low.** G7 and `real_llm_guard`. `APIConnectionError` cannot be built with no arguments: it needs `request=`. The plan names the stub's raise but not how to build it (R4 does say `httpx.Request`).
+   - Fix: write `APIConnectionError(request=httpx.Request("POST", "http://guard.invalid/v1"))` in Design 1. Check the signature in the venv (C2).
+
+3. **Low.** Design 5 step 4. It says "Create `<DEPLOY_DIR>/.env` with one line". If a root `.env` already exists on the box, Compose already reads it for other `${}` values, and a blind overwrite loses them.
+   - Fix: say "add the line; create the file only if absent".
+
+#### Cross-check
+
+SAME AS gates #4 on my #1 (the `APIStatusError` case). My #1 also asks for the generic-exception path.
+
+4. **Medium.** N4 has no failing-first gate. (From gates #1.) G7 uses only the new `real_llm_guard` fixture and today's `llm._client`. Once conftest is committed with the gates, G7 passes at once, because `ai_turn` already catches the stub's `APIConnectionError` and plays the rank-1 move. Done-when says G1-G7 are seen failing first. Fix: call G7 a guard like R2 and drop it from that list, or show the failure by running G7 once with the stub left out of the fixture.
+
+Fact from the coordinator: the full suite (482 tests, with the database) ran under a temporary counting stub, and 0 tests reached `llm._client`. That settles gates #2: no existing test turns red under the guard. The plan should say "none found" in the text, and cite that run.
+
+DISPUTE scope #1: skipping `plans/` for the IPv4 and `.ts.net` checks would let a real tailnet name or address into a public plan file with no gate. `plans/` is in git, so N3 covers it. Keep the two narrow allowed values.
+
+### gates
+
+
+Round 1 fixes checked and landed: G3 now bans `--force-recreate` and `recreate-pending` (not `recreate`); the fixture cleanup is stated; G6's README section rule is defined; G7 uses a counting stub; G1 pins `max_retries == 3`; C1 fails over 10 s. G1, G2, G3, G4 fail today for missing behaviour and assert numbers. R2's new regex does not match the plan's own placeholders (`<tailnet>.ts.net`, `*.ts.net`), and its allowed match `example.ts.net` is the only real one in `plans/`.
+
+1. **Medium.** G7, and the "G1-G7 seen failing first" rule in Done when. G7 cannot fail for missing behaviour.
+   - `real_llm_guard` lives in `conftest.py`, so it is test infrastructure, not part of the `llm.py` change. G7 uses only that fixture, the fakes of `test_single_player_ai.py`, and today's `llm._client` (monkeypatched by the stub).
+   - If conftest is committed with the gates (as "gates first" requires), G7 passes at once: today's `ai_turn` catches the stub's `APIConnectionError` (`llm.py:364`, then `sessions_ops.py:532`), the count is 1, and the rank-1 move is played.
+   - If conftest is not committed first, G7 fails only with "fixture 'real_llm_guard' not found". AGENTS.md rejects that as a failure reason.
+   - Fix: say that G7 is a guard like R2, not failing-first. Put conftest and G7 in the gate commit, and drop G7 from "G1-G7 seen failing first". Or say how the failure for missing behaviour is shown: for example, run G7 once with the fixture's stub left out and show the rank-1 move is played with no failure.
+
+2. **Medium.** Design 1 (conftest), N4. The autouse guard turns every existing test that reaches `llm._client` without a fake red, but the plan never says which.
+   - 30 references to `ai_turn`, `/ai-turn` and `request_ai_turn` sit in 4 test files, and many more tests call `say_move` and `explain`. Today a forgotten fake is hidden: the 401 triggers the fallback.
+   - If any such test exists, the gate commit (conftest) breaks the suite before any implementation, and R3 ("pass unchanged") is not true for it.
+   - Fix: before the freeze, add the guard and run `pytest -q -m "not integration"` once. Then list the tests it fails, or write "none found" in the plan. Also run the integration tier (`test_single_player_ai_db.py`, `test_ai_chat_voice_db.py`).
+
+3. **Low.** G5 says "Services are exactly `[backend]`" and "appears 1 time, in `backend`", and the plan names no parser.
+   - PyYAML is in neither `requirements.txt` nor `requirements-dev.txt`, and adding it is a Stop-and-ask item. `docker compose config` is a skip risk, as round 1 settled.
+   - Fix: write "raw text: the top-level `services:` block has one 2-space-indented key, `backend:`", with comment lines dropped. Add a regex for the key.
+
+4. **Low.** R4 covers `APIConnectionError` and `APITimeoutError` only. The `llm_unavailable` `detail` also takes `APIStatusError` text (`llm.py:364,522`).
+   - That text holds the response body. A 502 or 404 body from `tailscale serve` or a proxy could name the host.
+   - Fix: add a third case, an `APIStatusError` built on `httpx.Response(502, request=<sentinel request>)`, and assert 0 `sentinel` in the `TimeoutError` text. C2 already reads that SDK text.
+   - SAME AS invariants #1 (it adds the plain-exception path, `llm.py:392-393` to `llm_bad_response`; take its fix). Also R4 sits under "pass before and after", so it is a guard, not a gate: say so.
+
+#### Cross-check
+
+- Finding 2 withdrawn. The main session ran the full suite (482 tests, with the database) under a counting stub on `llm._client`: 0 tests reached it. No existing test goes red, so the gate commit stays green. The plan may record "none found" as that measured fact.
+- Finding 1 stands. The same run does not change that G7 passes once conftest is committed.
+- DISPUTE scope #1: skipping `plans/` for the IPv4 test would let a tailnet IP into a plan file in the public repo. The old test walked `plans/` for IPv4 (`test_r3_only_allowed_ip_addresses`, cb1f634 lines 57-64, no `plans/` skip) and skipped it only for the name test. The two allow-list entries are the cheaper cost. Only the `ts.net` skip is arguable.
+- invariants #2 (build `APIConnectionError(request=...)`) is a fair low for G7. The stub is the gate's own code, so name the construction in Design 1.
+- invariants #3 and scope #2: no gate impact.
+
+### scope
+
+
+Round 1 scope fixes checked: #1 (README step 5, grep -oE names only) landed. #2 (README rewrite list) landed. #3 (both dev values in `.env.example` and the compose header) landed. #4 (`SDK_MAX_RETRIES` stays 3, worst case in Out of scope) landed. #5 (rejected, reasons logged) ok. #6 (tests grep, only `test_llm_call_log.py:101,106`) landed. #7 (C1 cut) landed. G6's groq scan list matches the tree: only `llm.py` (backend), `GameView.jsx:274`, `ci-deploy.sh`, `deploy.sh`, both compose headers, `.env.example`, docs and README still hold the word, and all are covered by Design 1 and 4.
+
+1. **Low.** R2, the allow-list. Scope: special cases that exist only to let the frozen plan text pass.
+   - R2 allows the network address of Tailscale's range and the sentinel `example.ts.net` only because the frozen `## Review round 1` quotes them. This adds two odd entries to a public-repo guard.
+   - Fix: make R2's IPv4 and `ts.net` checks skip `plans/` and the test file itself (the old test already skipped `plans/` for the name check). Drop the two allowed values. The guard still covers every shipped file.
+
+Cross-check:
+
+DISPUTE gates #2: the fix asks for a pre-freeze full-suite run to list tests the guard turns red. The main session ran the whole suite (482 tests, with the database) with a counting stub on `llm._client`: 0 tests reached it. So the answer is "none found". Fix is one plan line saying that, not new work.
+
+SAME AS invariants #1 and gates #4 (R4 lacks `APIStatusError`): adding 1-2 cases to the existing R4 is small and ties to the invariant change 1 claim. No scope objection. The plain-exception case (`ValueError(str(e))` path) is also fine.
+
+DISPUTE gates #3 (in part): no objection to the raw-text rule, but its alternative of adding PyYAML would be a new dependency. Keep raw text only.
+
+3. **Low.** Added after cross-check, from gates #1. G7 passes once conftest is committed, so it is a guard, not a failing-first gate. Scope: do not add extra machinery to make it fail first. Fix: drop G7 from "G1-G7 seen failing first" and say it is a guard like R2.
+
+2. **Low.** Design 4, `docs/project.md` "Verify-in-Docker commands restored verbatim from `git show cb1f634:docs/project.md`". G6 needs `docs/project.md` to hold 0 `groq`, but nothing says that the restored block was checked for the word or for `.env`/key steps.
+   - Fix: add "the restored block is checked against G6 and R2 before it is pasted".
