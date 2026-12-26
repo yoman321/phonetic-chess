@@ -1,18 +1,13 @@
 # Production only: scripts/deploy.sh turns this on with
 # COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml.
-# The backend reads GROQ_API_KEY from a secret file that deploy.sh fills from
-# AWS Parameter Store, on tmpfs. Docker's container config records the file's
-# path, never the key. Local dev keeps using backend/.env and never loads this.
-# plans/param-store-secrets.md.
+# The backend reaches homeserver's shared LLM over Tailscale. Its URL,
+# http://<homeserver tailnet IP>/v1, names a private host, so it is never
+# in git: it lives in the root .env on the box, next to this file, which
+# Compose reads for ${} values. :? makes every compose call fail, before any
+# container changes, when it is unset or empty. plans/llm-tailscale.md.
+# Local dev never loads this file.
 
 services:
   backend:
     environment:
-      GROQ_API_KEY_FILE: /run/secrets/groq_api_key
-    secrets:
-      - groq_api_key
-
-secrets:
-  groq_api_key:
-    # :? makes every compose call fail if deploy.sh did not set it.
-    file: ${GROQ_SECRET_FILE:?deploy.sh sets GROQ_SECRET_FILE}
+      LLM_BASE_URL: ${LLM_BASE_URL:?set LLM_BASE_URL in the .env next to docker-compose.yml}

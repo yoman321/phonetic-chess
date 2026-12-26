@@ -271,7 +271,7 @@ export default function GameView() {
         setThinkingSide(null);
         setThinkingStatus("thinking");
         setSubscriptError(
-          "Groq is unavailable right now, please try again in a moment",
+          "The AI is unavailable right now, please try again in a moment",
         );
         return;
       }

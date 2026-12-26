@@ -30,7 +30,7 @@ def expected_commands(box_dir, sha):
         "o=$(stat -c %U .)",
         'sudo -u "$o" -H git fetch origin main',
         f'sudo -u "$o" -H git merge --ff-only {sha}',
-        f"AWS_REGION='us-east-1' sh scripts/deploy.sh {sha}",
+        f"sh scripts/deploy.sh {sha}",
     ]
 
 
@@ -130,6 +130,18 @@ def test_happy_path_sends_one_command_and_waits_for_success(runner):
     assert curls[0].endswith("audience=sts.amazonaws.com")
 
 
+def test_g4_the_box_command_passes_no_region(runner):
+    """G4, plans/llm-tailscale.md: deploy.sh makes no AWS call, so the box
+    command carries only the sha."""
+    stubs, _env = runner
+    result = _run(runner)
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = json.loads((stubs.state / "params.json").read_text())["commands"]
+    assert len(commands) == 8
+    assert commands[7] == f"sh scripts/deploy.sh {SHA}"
+    assert sum("AWS_REGION" in c for c in commands) == 0
+
+
 @pytest.mark.parametrize("status", ["Failed", "TimedOut", "Cancelled", "Weird"])
 def test_any_end_but_success_fails_and_shows_box_output(runner, status):
     stubs, _env = runner
@@ -169,7 +181,7 @@ def box_lines(runner, tmp_path):
     (box / "scripts").mkdir(parents=True)
     deploy = box / "scripts" / "deploy.sh"
     deploy.write_text(
-        'printf "deploy.sh %s region=%s\\n" "$*" "${AWS_REGION:-}" >> "$STUB_LOG"\n')
+        'printf "deploy.sh %s\\n" "$*" >> "$STUB_LOG"\n')
     result = _run(runner, DEPLOY_DIR=str(box))
     assert result.returncode == 0, result.stdout + result.stderr
     params = json.loads((stubs.state / "params.json").read_text())
@@ -198,7 +210,7 @@ def test_box_takes_lock_then_fetches_merges_and_runs_new_deploy(box_lines):
         "flock -n 9",
         "sudo -u ec2-user -H git fetch origin main",
         f"sudo -u ec2-user -H git merge --ff-only {SHA}",
-        f"deploy.sh {SHA} region=us-east-1",
+        f"deploy.sh {SHA}",
     ]
 
 
