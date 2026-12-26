@@ -140,3 +140,108 @@ New invariants (additions):
 
 ## Open questions
 - Q1 (Invariants, Stop and ask): the two rewrites above. Nothing else goes to the user. I found no reason to keep any Groq piece. `docker-compose.prod.yml` stays, but holds only the URL. `AWS_REGION` stays in `ci-deploy.sh` for the runner's own AWS calls.
+
+## Review round 1
+
+Three lenses, cross-checked. Findings copied as written; `SAME AS` marks show duplicates, which are decided once. Disputes stay next to the finding they dispute (each lens lists its own at the end).
+
+### invariants
+
+
+1. **Medium.** Gates G6, Invariant change 1 ("the backend never logs it"). The new invariant has no real gate.
+   - G6 only counts non-comment lines with `LLM_BASE_URL` in `llm.py`. The existing code logs `type(e).__name__, e` (llm.py:383, 402, 528, 534) and re-raises `TimeoutError(str(e))` (372, 523).
+   - Whether an openai or httpx error string can hold the host name cannot be checked: there is no `backend/.venv`, and the SDK is pinned in `backend/requirements.txt`. C2 does not cover error text.
+   - Fix: add a gate. A fake client raises `APIConnectionError` and `APITimeoutError` built on a request to `https://sentinel.example.ts.net/v1`. Run `pick_ai_move_with_llm`, `pick_move_with_llm` and `explain_move_with_llm` under `caplog`. Assert 0 hits of `sentinel` in log text and in the `ApiError` code or body. Add C2: read the SDK error messages in the venv.
+
+2. **Medium.** Design 1 (conftest) and G7, invariant N4. "A test that forgets its fake must fail" is false.
+   - A closed port makes the call raise. In an AI turn, a raise is caught and `rank_moves` plays instead (the approved fallback). R3 says so. A test that forgot its fake passes without a sound.
+   - G7 checks only the constant, so N4 has no behavioral gate.
+   - Fix: make conftest add an autouse fixture. Without `LLM_LIVE`, it replaces `llm._client` with a stub that counts `.chat.completions.create` calls and raises. Fakes still override it. A test then fails if the count is above 0 at teardown. An `AssertionError` would not do: it is an `Exception`, so the fallback would hide it.
+
+3. **Medium.** "Invariants this keeps" says "Nothing new listens on the tailnet". README step 1 runs `tailscale serve --bg 8080`, and Design 5 grants `autogroup:member` to `*`.
+   - That makes the shared LLM, which client apps use, reachable on HTTPS 443 to every tailnet member.
+   - This is the "reachable beyond localhost" item under Stop and ask (Security). The user chose "tailscale serve + ACL", so the choice is covered. The text is false and the log does not say it.
+   - Fix: reword to "the project adds no listener; homeserver's LLM is exposed on the tailnet by `tailscale serve`, decided by the user 2026-12-25". Log that decision in `## Decisions`.
+
+4. **Medium.** Invariant change 2, and the unchanged invariant "The deploy never reads, prints or changes `backend/.env`".
+   - The deploy now depends on the root `.env`, which every compose call reads. N2 says that. Neither rewrite says whether the deploy may read or print it.
+   - Fix: add to the rewritten invariant: "`deploy.sh` never writes the root `.env` and never prints its contents". Add a G3 assertion that the script's non-comment text has 0 `.env`.
+   - The `<date>` placeholder in the rewrite must be filled in with the OK's date.
+
+5. **Low.** N2, "Unset or empty, the deploy fails before any container changes". It is proved only by C3, a manual check, not a gate.
+   - G3's step list shows the order of the stub calls. It does not show that the missing variable fails.
+   - Fix: say that C3 is the gate for N2 and must be run against the final `docker-compose.prod.yml`. Or add a fast test that runs `docker compose config` through the stub only when `docker` exists.
+
+6. **Low.** Design 1, `SDK_MAX_RETRIES` rationale. It claims the worst wait goes from 4 x 30 s to a figure under nginx's 60 s. `say` and the move paths loop up to `LLM_MAX_RETRIES` = 3 times, each with up to 2 x 30 s. The worst case is still about 180 s.
+   - The invariant (cap at 3) is kept. The stated reason is wrong, and it will mislead the later `LLM_TIMEOUT` decision from C1.
+   - Fix: state the real worst case, or drop the nginx claim.
+
+5a. SAME AS gates #2 (finding 5 above).
+1a. SAME AS gates #5 (partly: both want the "never logs it" scan to cover logger and ApiError calls).
+6a. SAME AS scope #4 (finding 6 above).
+
+7. **Low.** Facts the plan relies on that cannot be checked here: `reasoning_effort: "off"` accepted by llama.cpp, `Bearer not-needed` ignored (A5), SDK `base_url` trailing slash and retry behavior (C2). All are left to C1 and C2 on homeserver. They are flagged here only so that "unverified" is explicit. The coordinator's probe (one real AI move, 1.6 s, legal, chat line) shows that the `10.0.2.2` path works. It does not cover `off` as an effort value or the tailnet path.
+
+#### Cross-check additions
+
+8. **High.** G3 and the invariant "deploy makes no AWS call". G3 bans `recreate` in the script's non-comment text, yet requires the step `up --no-recreate db` (deploy.sh:109), which Design 4 keeps. G3 can never pass. This is the gate for rewritten invariant 2. (From gates #1; confirmed at deploy.sh:109.) Fix: ban `--force-recreate` and `recreate-pending`.
+
+9. **Medium.** Invariant N1 and N2, with `docker-compose.yml:33` (`env_file: ./backend/.env`). Only `environment:` entries beat `env_file`. A stale `LLM_MODEL`, `LLM_REASONING_EFFORT` or `LLM_MAX_TOKENS` in the box's `backend/.env` overrides the new defaults, and a Groq model name would go to llama.cpp. The deploy invariant bars the deploy from reading that file, so a check cannot live in `deploy.sh`. (From scope #1.) Fix: a README step that names the keys to remove, with `grep -c`, never printing values.
+
+DISPUTE gates #2: the fix says CI "must have docker" and a gate may call real `docker compose config`. That makes the fast tier need Docker. The skip check bars skips, so the tier would fail wherever docker is absent. Keep C3 as the check for N2 and say so, as my #5 does.
+
+### gates
+
+
+1. HIGH. G3, deploy.sh text ban. G3 bans `recreate` in the script's non-comment text. It also requires the step `docker compose up -d --no-recreate db`, and Design 4 keeps that line (`deploy.sh:109`). `--no-recreate` contains `recreate`, so G3 can never pass. Fix: ban `--force-recreate` and `recreate-pending` instead. Or ban `recreate` only after removing the `--no-recreate` match from the scan.
+
+2. MEDIUM. SAME AS invariants #5. N2 has no gate. N2 says an unset or empty `LLM_BASE_URL` fails the deploy before any container changes. G5 only counts the string `${LLM_BASE_URL:?` in the file. A misspelled variable would pass G5. `deploy.sh` is tested against a docker stub, so the stub cannot show the failure either. C3 is a manual check with no gate. Fix: add a gate in `test_compose_prod.py` that runs the real `docker compose -f ... config`. It must run the same way in the CI `test` job. Check for the docker binary and `skip` only if it is absent. The skip check in `docs/project.md` fails on any skip, so CI must have docker. With the root `.env` absent, assert a non-zero exit and `LLM_BASE_URL` in stderr. With it set, assert the value reaches `backend.environment`. Otherwise, say in the plan that N2 is checked by hand only.
+
+3. MEDIUM. N3 and R2 are never seen failing, and R2 as written would fail on the plan's own text. Re-checked against the saved `cb1f634` test. R2 passes before the work (the old file says "the tree already passes it"), so N3 has no failing-first gate. Worse: `test_r3_only_allowed_ip_addresses` walks every file, `plans/` included (only the `tailscale` and `ts.net` test skips `plans/` and itself). Its IPv4 regex matches `100.64.0.0` in the text `100.64.0.0/10`. That text is in this plan (R2 bullet, N3) and will be in `plans/llm-tailscale.md` after the freeze, so R2 fails once revived. The plan's "Same walk and skips" does not cover this. Fix: write "the CGNAT range" in the plan, README and docs instead of the literal. Or make R2 skip `plans/` for the IPv4 test too, and say so. Also keep the old test's two edits explicit: delete the `tailscale` word, change the `.ts.net` regex to `[a-z0-9-]+\.ts\.net\b`. Add one failing-first assertion for something this plan adds, for example that the README holds the placeholder `<homeserver>.<tailnet>.ts.net`.
+
+4. MEDIUM. G2 and C1 never check that `reasoning_effort: "off"` is a value llama.cpp accepts. Goal 1 says the wrong effort makes every AI move slow. G2 only checks that the string `"off"` is sent. C1 only prints seconds, and has a 20 s soft limit, so a model that is still thinking could pass. Fix: add to C1 the `completion_tokens` and whether the reply has a `reasoning_content` field, for one call with `off` and one with `high`. Say what result counts as "off works". Or make the choice of `off` conditional on that check in the plan.
+
+5. LOW. SAME AS invariants #1 (it has the stronger fix: a caplog gate with a sentinel host in a fake `APIConnectionError`). G6, `llm.py` has "exactly 2 non-comment lines with `LLM_BASE_URL`". This checks line shape, not behaviour. A wrapped definition or a log call that uses `_client.base_url` passes or fails by accident. Fix: also assert that `logger` and `ApiError` calls in `llm.py` contain neither `base_url` nor `BASE_URL`. This is a text scan, but it matches the "never logs it" invariant better.
+
+6. LOW. G6, README rule. "Every line with `groq` lies under `#### Retiring the Groq key`" is unclear about the heading line itself. The README step 6 is a numbered list item, and a `####` heading inside it ends the list. Fix: state that the heading line is exempt, and that the section runs to the next heading of the same or higher level.
+
+7. LOW. G3 says the steps list is exactly 7. The fixture's `docker` stub still writes `GROQ_SECRET_FILE` into `compose-env` (`test_deploy_script.py:76-77`). The plan says the old tests are removed but does not say the fixture is rewritten. Fix: add "the `docker` stub drops `GROQ_SECRET_FILE`, and records only `COMPOSE_FILE`". Without that, G6-style text bans on `tests/` are not met, and `STEP_AWS` and `PSTORE_SECRET` stay as dead names.
+
+9. MEDIUM. Added after cross-check, from invariants #2. G7 checks only that `llm.LLM_BASE_URL` is the closed-port value, so N4 has no behavioural gate. A test that forgets its fake gets a connection error, and an AI turn hides that behind the approved `rank_moves` fallback, so it passes. Fix: an autouse fixture (off when `LLM_LIVE` is set) that replaces `llm._client` with an object whose `chat.completions.create` appends to a counter and raises. Add a gate that runs an AI turn with no fake and asserts the counter is 0 only for tests that opted in. A fake still overrides it. Check which exception types `ai_turn` catches before choosing what the stub raises.
+
+10. LOW. Added after cross-check, from scope #4 and invariants #6. G1 pins `_client.max_retries == 1`. The plan gives an nginx worst-case reason that invariants #6 shows is wrong (`say` loops `LLM_MAX_RETRIES` times). G1 then freezes a number whose stated reason is false, with no measurement. Fix: fix the reason or revert to 3, and change G1 to match. The new fact (a real AI move took 1.6 s) also makes C1's 20 s soft limit very loose. Tighten it, for example fail C1 over 10 s.
+
+8. LOW. Moved tests (`test_llm_call_log.py:316,318`) read `llm.LLM_REASONING_EFFORT` and `llm._client.max_retries` at run time. They pass for any value, so they do not guard the new defaults. G1 does. This is fine, but G2 monkeypatches the three constants to the new literals, so G2 does not show the real defaults reach the call. Fix: none needed if G1 stays. Keep the dependency stated: G1 is the only gate for the defaults.
+
+### scope
+
+
+1. **Medium.** Design 2 and README step 4. The backend also loads `backend/.env` through `env_file` (`docker-compose.yml:33`). Only `DATABASE_URL` and the new `LLM_BASE_URL` are overridden by `environment:`. The box's `backend/.env` very likely holds `LLM_MODEL=qwen/qwen3.8-27b` or `LLM_REASONING_EFFORT=none`. It may also hold `LLM_MAX_TOKENS`. Those values beat the new defaults. The Qwen defaults in Design 1 would never apply, and a wrong model name or effort could be sent to llama.cpp. The plan only tells the admin to remove `GROQ_API_KEY` from that file, and only as optional cleanup. Fix: add a README step before the merge. It tells the admin to check the box's `backend/.env` for `LLM_MODEL`, `LLM_REASONING_EFFORT`, `LLM_MAX_TOKENS`, `LLM_TIMEOUT` and `LLM_MAX_RETRIES`, and to remove or set them. The check must not print the file (invariant). Use `grep -c` or `grep -o '^[A-Z_]*='` for the names only.
+
+2. **Medium.** Design 4, "Docs". `README.md` has 25 Groq lines: the setup text (lines 25, 36, 54, 66, 85, 92, 95), the env list (168-174), the deploy steps (215, 239), the whole "Groq key in Parameter Store" section (326-396), and the cost notes (413-416). The plan lists no README edit except the new admin steps in section 5. G6 demands that every README `groq` line sits under `#### Retiring the Groq key`. Nothing says how the old section is removed or moved, or how the env list and setup text are rewritten. The README is also where `LLM_BASE_URL` and the dev setup must be documented (AGENTS.md: setup or env var change updates `README.md`). Fix: add a README line to Design 4. List the sections to delete and rewrite: setup, env list, deploy steps, Parameter Store section, cost notes.
+
+3. **Medium.** Design 1 versus dev Compose. In `docker compose up` on homeserver the backend runs in a container with `env_file: backend/.env`. The default `http://127.0.0.1:8080/v1` is then the container itself, and the LLM is not there (SERVER.md: `http://10.0.2.2:8080/v1` from a dev container). The plan gives `.env.example` a commented "dev default" only. It never says that Compose dev needs `LLM_BASE_URL=http://10.0.2.2:8080/v1` in `backend/.env`. It also never says what the `docker-compose.yml` header tells a developer to set. Fix: `.env.example` shows both values (shell dev: default; Compose dev: `10.0.2.2`). The `docker-compose.yml` header says which one to set.
+
+4. **Medium (scope).** (SAME AS invariants #6: the nginx rationale is wrong, since `say` loops up to 3 times, so the worst case stays near 180 s.) Design 1, `SDK_MAX_RETRIES` 3 to 1. The user asked to swap the provider. This changes retry behaviour and the recorded `llm_calls.sdk_max_retries` value, and nothing measures it. The reason given is a worst case against nginx's 60 s read timeout. In the same bullet, `LLM_TIMEOUT` and `LLM_MAX_TOKENS` are left alone "until C1 measures", so the plan is not consistent. G1 also pins the value, which locks in the guess. Fix: leave it at 3 and put the nginx-timeout concern in `BACKLOG.md` or `handoff.md`, or have C1 measure first. If it stays, say that it is a plan-level assumption.
+
+5. **Low (scope).** Extra items beyond the brief. Each adds files, checks or user-facing text:
+   - Restoring the Verify-in-Docker commands from `cb1f634` into `docs/project.md`. This is a project-wide command change that has nothing to do with the LLM.
+   - Reviving `test_public_repo.py` (R2) with a new IPv4 allow-list and `ts.net` regex.
+   - The full policy JSON in the README.
+   - The `dockerd --help` and Tailscale docs checks in C5.
+   - The "Retiring the Groq key" cleanup list.
+   - The GameView wording change (small, and justified).
+
+   Fix: keep the R2 guard and the privacy checks, since the repo is public. Move the Verify-in-Docker restore to its own change, or say it is only needed so this plan can run its own gates on homeserver. Cut the policy JSON to a pointer to the user's existing policy, or mark it optional.
+
+6. **Low.** (SAME AS gates #7 in part: stale test fixtures.) Design 4 names only `test_llm_call_log.py`, `test_move_prompt_shape.py`, `test_machine_readable_move_prompt.py`, `test_deploy_script.py` and `test_ci_deploy_script.py` as test edits. Eleven more test files mention Groq: `test_ai_chat_voice`, `test_connection_isolation`, `test_fk_check_passes_a_locked_session`, `test_llm_call_log_fast_tier`, `test_move_gating`, `test_say_move_indicator` and `test_single_player_ai`, among others. G6 does not scan `backend/tests/`, so these are left stale and silently. Check whether any set `GROQ_API_KEY` or patch `GROQ_BASE_URL` and would break once those names go. Fix: grep them now, list the ones that need edits, and leave the comment-only ones out explicitly.
+
+7. **Low (scope).** Added after cross-check. C1 is now partly done: a pre-build probe ran one real AI move in 1.6 s (legal, chat line present). C1 asks for 3 live calls plus a 20 s and 30 s rule. Fix: cut C1 to the `say`/`explain` calls and the `reasoning_content` check the probe did not cover. Keep one timing line.
+
+DISPUTE gates #2 (in part): its fix runs real `docker compose config` as a CI test and makes CI need docker. That adds scope and a possible skip. `docs/project.md` fails the skip check on any skip. C3 on homeserver is enough for N2. State plainly that it is a manual check.
+
+DISPUTE gates #3 (in part): adding a README placeholder assertion to R2 just to make it fail first is extra scope. R2 is a guard, and the plan already says so. Better to run the revived test on the current tree and fix the allow-list.
+
+DISPUTE gates #4 (in part): running C1 for both `off` and `high` adds live calls to the shared LLM. One `off` call that shows no `reasoning_content` is enough.
+
+DISPUTE invariants #2 (in part): an autouse fixture that raises `AssertionError` in every test is more than N4 needs. The closed port plus G7 is the smallest change. Fix: keep the conftest line and state that a forgotten fake shows up as a fallback, not a failure. Or add the fixture only if `ai_turn` does not catch `AssertionError`.
