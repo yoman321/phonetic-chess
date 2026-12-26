@@ -25,7 +25,7 @@ backend/
   controller_operations/      business logic — takes parsed input, returns payload
     sessions_ops.py           create / get / join / move / say
     engine.py                 Sunfish-backed ranking and static eval
-    llm.py                    Groq call, JSON parsing, retry loop
+    llm.py                    LLM call, JSON parsing, retry loop
     presence.py               room membership + idle-session GC
     helpers.py                ids, tokens, PGN append, terminal-status detection
     errors.py                 ApiError
@@ -70,7 +70,8 @@ backend container :5001 (expose only, no host port)
   gunicorn -w 1 -k geventwebsocket.gunicorn.workers.GeventWebSocketWorker
         │
         ├──→ db container :5432   postgres:16-alpine, schema.sql baked into initdb
-        └──→ api.groq.com         OpenAI-compatible endpoint, via the openai SDK
+        └──→ shared LLM           llama.cpp + Qwen on homeserver, OpenAI-compatible, via the openai SDK
+                                  (LLM_BASE_URL; production: HTTPS over Tailscale)
 ```
 
 `-w 1` is deliberate: Flask-SocketIO has no message queue configured, so
@@ -144,6 +145,8 @@ attempts store the exact response content whenever content was returned;
 `error_detail`. The row also records SDK retry counts, provider HTTP status,
 latency, and optional token usage. NULL token counts mean the provider returned
 no usage; NULL `sdk_retries` means a transport failure exposed no final count.
+`reasoning_tokens` stays NULL on new rows: llama.cpp sends no
+`completion_tokens_details`.
 
 **llm_call_metrics** — a daily, per-model view with calls by final outcome,
 content-loop attempts, estimated HTTP requests, retry incidence, off-list moves,
@@ -253,7 +256,12 @@ Same lock and ownership checks, then:
    `unexpected`, without raw response content, and follows the same retry path.
    Provider HTTP errors, connection failures, and timeouts are classified as
    `transport` and are not retried by this loop — the SDK already applied its own
-   retry policy — so they surface as `llm_unavailable`.
+   retry policy — so they surface as `llm_unavailable`. For a transport error
+   or an unexpected one, the API's `detail` carries only the exception's type
+   name (for example `APIConnectionError`, or `unexpected RuntimeError`), never
+   its text, which may hold the private `LLM_BASE_URL`. The full text goes only
+   to the log and the attempt's `error_detail`, which stay on the box. Content
+   errors keep their own text: our own messages or the model's output.
 7. **Capture** — an in-memory `CallLog` records the request, every attempt's
    latency, outcome, permitted raw content, token usage, the SDK's retry count
    when available, and the final parsed fields. The SDK and content-loop retry
@@ -479,22 +487,36 @@ chat message.
 
 ## Configuration
 
-`GROQ_API_KEY` is required and read at import (`llm.py`, `_read_groq_key`).
-In production `docker-compose.prod.yml` sets `GROQ_API_KEY_FILE`, and the key
-is read from that file instead (filled by `scripts/deploy.sh` from AWS
-Parameter Store, on tmpfs); a missing or empty file stops the boot. Since the
-key is read only at import, a deploy that finds new key bytes recreates the
-backend (and the frontend, whose nginx resolves the backend once at start). Without
-`GROQ_API_KEY_FILE`, the environment value is used, as in local dev. `DATABASE_URL` is
-read per connection by `db.py` and is force-overridden in compose to point at the
-`db` service, so the value in `backend/.env` is ignored under Docker.
+The LLM is homeserver's shared llama.cpp server running Qwen, behind an
+OpenAI-compatible API. `llm.py` reads its settings once, at import.
+`LLM_BASE_URL` names the server. The default, `http://127.0.0.1:8080/v1`, is
+that server as seen from a dev shell on homeserver. A dev container uses
+`http://10.0.2.2:8080/v1`, because inside a container `127.0.0.1` is the
+container. In production `docker-compose.prod.yml` sets it from the box's root
+`.env` as `${LLM_BASE_URL:?...}`, so unset or empty, every compose call fails
+before any container changes. The value is `https://<homeserver MagicDNS name>/v1`,
+served by `tailscale serve`; it never enters git. A changed value changes the
+backend's config, so `up -d` recreates it.
 
-Optional: `LLM_MODEL` (default `qwen/qwen3.8-27b`), `LLM_TIMEOUT`
-(30), `LLM_REASONING_EFFORT` (`none` — thinking is off by default because reasoning
-tokens bill as output and every move is one latency-sensitive call; set to `default`
-to enable), `LLM_MAX_TOKENS` (400 — declared on every call, because the SDK otherwise sends
-its own default of 2048 and Groq refuses the request pre-emptively; a value that
-truncates the reply yields invalid JSON), `LLM_MAX_RETRIES` (3, hard-capped at 3),
+There is no key. The server checks none, and the Tailscale policy is the only
+access control. `llm.py` passes the fixed placeholder `not-needed`, so the SDK
+never reads `OPENAI_API_KEY`. `DATABASE_URL` is read per connection by `db.py`
+and is force-overridden in compose to point at the `db` service, so the value in
+`backend/.env` is ignored under Docker.
+
+`application.py` imports `llm.py` before `load_dotenv()` runs. So `LLM_*`
+values in `backend/.env` reach a backend in a container (through `env_file`),
+but not one started from a shell: set them in the shell there.
+
+Optional: `LLM_MODEL` (default `qwen4-35b-a3b`), `LLM_TIMEOUT`
+(30), `LLM_REASONING_EFFORT` (`off` — the server takes `off`, `low`, `high` and
+`xhigh`, and treats an unset effort as `high`; every move is one
+latency-sensitive call, so thinking stays off. It is the only extra field sent:
+llama.cpp answers HTTP 500 to `reasoning_format`. Old `llm_calls` rows say
+`none`, from the previous provider; new rows say `off`; nothing is backfilled),
+`LLM_MAX_TOKENS` (400 — declared on every call; it caps how long one reply holds
+a server slot that other apps share, and a value that truncates the reply yields
+invalid JSON), `LLM_MAX_RETRIES` (3, hard-capped at 3),
 `LLM_BACKOFF_BASE` (0.5),
 `IDLE_TTL_SECONDS` (600 — how long a room must sit empty before the game is
 refused; it is compared against, not counted down, and nothing is deleted when it
@@ -512,6 +534,9 @@ Single `t4g.small` EC2 instance (Amazon Linux 2023) running the compose stack be
 an Elastic IP, with `phoneticchess.duckdns.org` pointed at it and Caddy on the host
 terminating TLS and reverse-proxying to `127.0.0.1:8080`. The frontend publishes only
 to localhost precisely so Caddy is the sole public face.
+The box is also on the tailnet, tagged `tag:phonetic-ec2`. The backend dials
+out to homeserver's LLM through it; the box adds no listener. README,
+"The LLM over Tailscale", has the admin steps.
 
 The db image bakes `schema.sql` into `/docker-entrypoint-initdb.d` at build time
 rather than bind-mounting it — a deliberate workaround for macOS Desktop/Documents
@@ -537,7 +562,7 @@ across a `with pg.transaction()` block. A pool would work too; at this traffic l
 a connect costs ~1-3 ms against a call that may take 30 s.
 
 **The LLM call sits inside the transaction.** `say_move` holds the `FOR UPDATE` row
-lock across the entire Groq round-trip — up to `LLM_TIMEOUT` seconds plus retries and
+lock across the entire LLM round-trip — up to `LLM_TIMEOUT` seconds plus retries and
 backoff. Nothing waits on it: no move is accepted until both colours are claimed, and
 `join_session` answers a returning player and a full game from an unlocked lookup, so
 the lock is only ever taken while a colour is still free. What remains is a resource

@@ -43,7 +43,7 @@ backend/scripts/testdb.sh down
 (cd backend && .venv/bin/pytest -q -rs --junitxml="${TMPDIR:-/tmp}/pytest.xml" && .venv/bin/python scripts/check_skips.py "${TMPDIR:-/tmp}/pytest.xml")
 ```
 
-CI: `.github/workflows/ci.yml` runs the Verify commands plus the skip check on every pull request and every push to `main` (job `test`). Job `deploy` then rebuilds Docker on the EC2 box (and force-recreates `backend` and `frontend` when the Groq key in Parameter Store changed since the last successful recreate, tracked by an empty `recreate-pending` file on tmpfs), but only on a push to `main` and only when the repository variable `DEPLOY_ENABLED` is `true`. `README.md`, Production Deployment, explains it and has the AWS setup steps.
+CI: `.github/workflows/ci.yml` runs the Verify commands plus the skip check on every pull request and every push to `main` (job `test`). Job `deploy` then rebuilds Docker on the EC2 box, but only on a push to `main` and only when the repository variable `DEPLOY_ENABLED` is `true`. It reads no key and keeps no recreate marker: Compose takes `LLM_BASE_URL` from the box's root `.env`, and a changed value recreates the backend on `up -d`. `README.md`, Production Deployment, explains it and has the AWS and Tailscale setup steps.
 
 Dev server and database (allowed without asking):
 
@@ -53,7 +53,7 @@ docker compose up --build                        # full stack: db + backend + fr
 (cd backend && .venv/bin/python application.py)  # backend only, port 5001
 ```
 
-A real `GROQ_API_KEY` in `backend/.env` makes every tone move and explanation a paid call. See Stack → Paid calls.
+Every tone move, AI move and explanation in a dev run calls the shared LLM on homeserver. It costs nothing, but other apps use it: no load or speed tests. From a shell the backend reaches it at the default `http://127.0.0.1:8080/v1`. In a dev container it is `http://10.0.2.2:8080/v1` (set `LLM_BASE_URL` in `backend/.env`), because inside a container `127.0.0.1` is the container. On homeserver, `docker compose up` cannot bind `127.0.0.1:8080`: the LLM owns that port (`docs/gotchas.md`). See Stack → Paid calls and shared load.
 
 ### Verify
 
@@ -67,6 +67,19 @@ backend/scripts/testdb.sh down
 (cd frontend && npm run lint)
 (cd frontend && npm run build)
 ```
+
+On homeserver the host has no Python venv and no Node, so Verify runs in Docker with CI's images (the same checks, run from the repo root):
+
+```bash
+backend/scripts/testdb.sh up
+docker run --rm --network container:pc-test-db -v "$PWD:/repo" -w /repo/backend \
+  -e TEST_DATABASE_URL=postgresql://phonetic:phonetic@127.0.0.1:5432/phonetic_chess \
+  python:3.12-slim sh -c 'pip install -q -r requirements.txt -r requirements-dev.txt && python -m pytest -q -rs -p no:cacheprovider --junitxml=/tmp/pytest.xml && python scripts/check_skips.py /tmp/pytest.xml'
+backend/scripts/testdb.sh down
+docker run --rm -v "$PWD/frontend:/app" -w /app node:20-alpine sh -c 'npm ci && npm test && npm run lint && npm run build'
+```
+
+`--network container:pc-test-db` puts the test container in the test database's network, so the database is at `127.0.0.1:5432` there. `backend/tests/test_public_repo.py` also reads `PRIVACY_EXTRA_NEEDLES` (comma-separated words that must never appear in git, such as the SSH alias and the admin account's user name). Set it only on the command line on homeserver (`-e PRIVACY_EXTRA_NEEDLES=...`), never in a file; CI runs without it.
 
 `typecheck` has no command, and `lint` covers the frontend only. The backend has no linter and no type checker, and the frontend is plain JSX with no `tsc`. **Decided 2026-09-09: no `ruff`, no `mypy`.** Review fills that role instead of a tool.
 
@@ -95,15 +108,15 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 
 ## Stack
 
-- Backend: Python 3 (Docker image `python:3.12-slim`; local dev has run on 3.14). Flask + Flask-SocketIO, PostgreSQL 16 through psycopg 3, `python-chess` for rules, vendored Sunfish (`backend/vendor/sunfish.py`) for ranking and eval, the `openai` SDK pointed at Groq's OpenAI-compatible endpoint. Code is in `backend/`: `controller/` (HTTP and socket edges) → `controller_operations/` (logic) → `queries/` (SQL only).
+- Backend: Python 3 (Docker image `python:3.12-slim`; local dev has run on 3.14). Flask + Flask-SocketIO, PostgreSQL 16 through psycopg 3, `python-chess` for rules, vendored Sunfish (`backend/vendor/sunfish.py`) for ranking and eval, the `openai` SDK pointed at homeserver's shared LLM: llama.cpp serving Qwen (`qwen4-35b-a3b`) behind an OpenAI-compatible API, at `LLM_BASE_URL`. Production reaches it over Tailscale (`tailscale serve` on homeserver, HTTPS on 443, MagicDNS name). No key: `llm.py` sends the placeholder `not-needed`. Code is in `backend/`: `controller/` (HTTP and socket edges) → `controller_operations/` (logic) → `queries/` (SQL only).
 - Frontend: React 19 + Vite, `react-chessboard`, `chess.js`, `socket.io-client`, `react-router-dom`. Code is in `frontend/src/`, one folder per component under `modules/`.
-- Infra: Docker Compose (`db`, `backend`, `frontend`). In production a Caddy reverse proxy on the host fronts it with HTTPS. The backend runs gunicorn with one gevent-websocket worker. CI/CD is GitHub Actions (`.github/workflows/ci.yml`); a deploy reaches the box by AWS SSM Run Command, with GitHub OIDC for AWS (`scripts/ci-deploy.sh` on the runner, `scripts/deploy.sh` on the box). It never changes the EC2 machine itself. In production `GROQ_API_KEY` lives in AWS SSM Parameter Store (`/phonetic-chess/GROQ_API_KEY`, SecureString); `deploy.sh` reads it with the instance role onto tmpfs and `docker-compose.prod.yml` mounts it into the backend (`GROQ_API_KEY_FILE`).
+- Infra: Docker Compose (`db`, `backend`, `frontend`). In production a Caddy reverse proxy on the host fronts it with HTTPS. The backend runs gunicorn with one gevent-websocket worker. CI/CD is GitHub Actions (`.github/workflows/ci.yml`); a deploy reaches the box by AWS SSM Run Command, with GitHub OIDC for AWS (`scripts/ci-deploy.sh` on the runner, `scripts/deploy.sh` on the box). It never changes the EC2 machine itself. The box joins the tailnet as `tag:phonetic-ec2` and only dials out. In production `docker-compose.prod.yml` sets the backend's `LLM_BASE_URL` from the box's root `.env` (`<DEPLOY_DIR>/.env`, gitignored, never in git); `deploy.sh` makes no AWS call.
 - Dependencies: backend `backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (`pytest` only); the Docker image also installs `gunicorn`, `gevent` and `gevent-websocket` in `backend/Dockerfile`. Frontend `frontend/package.json`. Nothing else. Lockfiles: `backend/requirements.txt` is pinned (except `openai>=1.30,<2`); `frontend/package-lock.json`. Installed source: `backend/.venv/lib/python3.*/site-packages/` and `frontend/node_modules/`.
-- Paid calls:
-  - Groq. Every AI move in a single-player game (`ai_turn`, started after a human move or by `POST /sessions/<sid>/ai-turn`), `POST /sessions/<sid>/say` and a cache miss on `POST /sessions/<sid>/moves/<ply>/explain` each call the LLM (`backend/controller_operations/llm.py`), billed per token, whenever `GROQ_API_KEY` is real. Tests use fakes and never reach it.
-  - `LLM_LIVE=1` with `JUDGE_LIVE=1` runs `backend/tests/test_machine_readable_move_prompt_live.py` and the move-prompt benchmark: 60 Groq calls plus a paid judge CLI (`JUDGE_CLI`). Never set them without asking.
-  - Settings that raise the bill: `LLM_MODEL`, `LLM_MAX_TOKENS` (default 400), `LLM_MAX_RETRIES` (default 3), `LLM_REASONING_EFFORT` (default `none`; thinking tokens bill as output).
-  - AWS: the EC2 host, its EBS volume and Elastic IP. Never touch them. SSM Run Command, the OIDC role and Standard Parameter Store parameters cost nothing.
+- Paid calls and shared load:
+  - The LLM is homeserver's shared Qwen: no per-token bill, but other client apps use it. Every AI move in a single-player game (`ai_turn`, started after a human move or by `POST /sessions/<sid>/ai-turn`), `POST /sessions/<sid>/say` and a cache miss on `POST /sessions/<sid>/moves/<ply>/explain` each call it (`backend/controller_operations/llm.py`). Tests use fakes and never reach it (`real_llm_guard` in `backend/tests/conftest.py` fails a test that does). No load or speed tests against it without asking.
+  - `LLM_LIVE=1` with `JUDGE_LIVE=1` runs `backend/tests/test_machine_readable_move_prompt_live.py` and the move-prompt benchmark: 60 calls to the shared LLM plus a paid judge CLI (`JUDGE_CLI`). Never set them without asking.
+  - Settings that load the shared server harder: `LLM_MODEL`, `LLM_MAX_TOKENS` (default 400), `LLM_MAX_RETRIES` (default 3), `LLM_REASONING_EFFORT` (default `off`; thinking makes each reply longer and slower, and an unset effort means `high` on that server).
+  - AWS: the EC2 host, its EBS volume and Elastic IP. Never touch them. SSM Run Command and the OIDC role cost nothing. The app no longer uses Parameter Store.
   - GitHub Actions minutes: free for a public repo; a private repo has a monthly free quota, then bills per minute. Each pull request and push to `main` runs the `test` job.
 
 ## Style
@@ -130,7 +143,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 <!-- Properties that cannot be inferred from the code. State them as absolutes. -->
 
 - A missing value stays null. Never fill it with zero or a guess. (Unknown token counts and SDK retry counts stay NULL in `llm_calls` and `llm_call_attempts`.)
-- Secrets are never logged and never returned by the API. `GROQ_API_KEY` never reaches a log line, an error body or the frontend bundle. A player token goes only to its own player: never into a log line or a socket broadcast.
+- Secrets are never logged and never returned by the API. A player token goes only to its own player: never into a log line or a socket broadcast. The production `LLM_BASE_URL` names a private host: it lives only in the box's root `.env`, never in git, an API response, the frontend bundle or CI output. It is not a secret: server logs, which stay on the box, may hold it.
 - Every move applied to a board is legal. An LLM answer is checked against `python-chess`'s full legal-move set for the position, never only the candidate list. An answer that is not legal is retried, and if none is legal the request fails. Nothing illegal is ever played. Exception, AI turns only: in a single-player game, when the LLM call for the AI's move raises or returns no legal answer after its retries, the AI plays the first move of `rank_moves` for the position instead, checked against the same full legal set, and the move keeps NULL explanation context. A human's move request still fails. (Approved by the user, 2026-12-15.)
 - `sessions.fen` is the authoritative game state. `pgn` is display-only.
 - `LLM_MAX_RETRIES` is hard-capped at 3.
@@ -148,7 +161,11 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - In a single-player game the AI has one mood for the whole game, `ai_mood(sid)`, from the SHA-256 of the session id. It is never re-rolled per move and never derived from the `ai:` token or Python's `hash()`.
 - At most one AI move is played per AI ply: `ai_turn` re-checks the turn under the row lock. The AI's `ai:` token never leaves the server: never returned, logged or broadcast.
 - An idle game is refused, never deleted. `join_session` checks the idle deadline before it inserts the socket's connection row.
-- GitHub, the CI workflow and `ci-deploy.sh` hold no secrets and no long-lived AWS keys. CI's AWS access is an OIDC role that trusts only pushes to `main` of this repo and may only send SSM Run Command to the one instance. The box's AWS access is its instance role only. `deploy.sh` reads `GROQ_API_KEY` from Parameter Store into a 0600 root-only file on tmpfs and never prints it. (Rewritten with the user's approval, 2026-12-16, `plans/param-store-secrets.md`.) The deploy never reads, prints or changes `backend/.env`, never prints environment, compose config or container logs, and is off until `DEPLOY_ENABLED` is `true`. At most one deploy runs on the box at a time. Every action in the workflow is pinned to a full commit SHA.
+- GitHub, the CI workflow and `ci-deploy.sh` hold no secrets and no long-lived AWS keys. CI's AWS access is an OIDC role that trusts only pushes to `main` of this repo and may only send SSM Run Command to the one instance. The box's AWS access is its instance role only. `deploy.sh` makes no AWS call, never prints `LLM_BASE_URL`, never writes the root `.env` and never prints its contents. (Rewritten with the user's approval, 2026-12-16, `plans/param-store-secrets.md`, and 2026-12-25, `plans/llm-tailscale.md`.) The deploy never reads, prints or changes `backend/.env`, never prints environment, compose config or container logs, and is off until `DEPLOY_ENABLED` is `true`. At most one deploy runs on the box at a time. Every action in the workflow is pinned to a full commit SHA.
+- No LLM key exists. `llm.py` sends the placeholder `not-needed` and never reads `OPENAI_API_KEY`. The Tailscale policy (`tag:phonetic-ec2` → homeserver:443, plus the user's own `autogroup:member` grant) is the only access control on the production LLM.
+- In production, `LLM_BASE_URL` comes only from `docker-compose.prod.yml`'s `${LLM_BASE_URL:?…}`. Unset or empty, the deploy fails before any container changes.
+- The repo is public. Git never holds a tailnet machine name, any tailnet IP (an address in Tailscale's CGNAT range), or the admin account's name. Placeholders like `<homeserver>.<tailnet>.ts.net` are allowed. `LLM_BASE_URL` always uses the MagicDNS name, never an IP.
+- The test suite never reaches a real LLM unless `LLM_LIVE` is set. A test that reaches `llm._client` without a fake fails, even when the AI fallback hides the error.
 
 ## Models
 

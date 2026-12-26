@@ -22,7 +22,7 @@ normally; the tone-based path is the novel feature.
 | Illegal moves reaching the board | **0 of 174,983** candidates ranked across 200 random games |
 | Sunfish candidate ranking (`rank_moves`) | 0.13 ms median, 0.17 ms p95 |
 | Sunfish static eval (`evaluate`) | 0.02 ms median, 0.03 ms p95 |
-| LLM round trip (Groq), tone move | not benchmarked — dominates the above by ~3 orders of magnitude |
+| LLM round trip (shared Qwen), tone move | not benchmarked — one AI move took 1.6 s from a dev container (2026-12-25), far above the engine cost |
 | Tone-move input prompt | **262.6 tokens**, down from 434.6 — a 171.9-token cut, measured 2026-09-19 |
 
 Ranking and eval measured over 7 positions (4-48 legal moves each), 200 runs
@@ -31,10 +31,11 @@ per-move engine cost is negligible next to the network call.
 
 The prompt figure is the provider's own `usage.prompt_tokens`, averaged over 60
 live calls across 20 frozen positions — 40 on the old prompt, 20 on the new one.
+It was measured on the previous provider, before the move to the shared Qwen.
 `plans/machine-readable-move-prompt.md` has the method and the tone-parity check
 that went with it. Output tokens are unchanged; only the input side was touched.
-To re-run it (it spends money on Groq and on a judge CLI, so it is skipped by
-default):
+To re-run it: it makes 60 calls to the shared LLM, which other apps use, and
+spends money on a judge CLI. So it is skipped by default. Ask before running it.
 
 ```bash
 (cd backend && LLM_LIVE=1 JUDGE_LIVE=1 JUDGE_CLI=codex \
@@ -51,8 +52,10 @@ which is local output and not committed.
 1. A player types something like *"play it safe"* or *"go for the throat."*
 2. The backend ranks every legal move with a vendored **Sunfish** static eval and
    takes up to eight candidates.
-3. Those candidates plus board context are sent to **Groq (Qwen3.8 27B)**, which
-   returns the move whose character best fits the phrase and an updated tone.
+3. Those candidates plus board context are sent to the LLM: **Qwen
+   (`qwen4-35b-a3b`)**, served by llama.cpp on homeserver and reached over
+   Tailscale in production. It returns the move whose character best fits the
+   phrase and an updated tone.
 4. The move is applied, persisted, and broadcast to both players over WebSockets;
    either player can press "?" to ask for its explanation. The answer is saved
    with the move and reused on later requests.
@@ -63,7 +66,7 @@ which is local output and not committed.
 
 Single player: `POST /sessions` with `{"color": ..., "opponent": "ai"}` gives the
 other seat to the AI. The AI moves in the background after each human move, with
-the game's one mood as its phrase: one Groq call per AI move. `POST
+the game's one mood as its phrase: one LLM call per AI move. `POST
 /sessions/<sid>/ai-turn` with `{"playerToken": "..."}` asks it to move when it is
 its turn; the client sends it after joining the room.
 
@@ -82,19 +85,35 @@ suggestions keep things sound.
 
 - **Backend** — Python 3, Flask + Flask-SocketIO, PostgreSQL (psycopg 3),
   `python-chess` for rules, vendored Sunfish for evaluation, OpenAI SDK pointed at
-  Groq's OpenAI-compatible endpoint.
+  homeserver's shared llama.cpp server (Qwen), which speaks the OpenAI API. In
+  production the backend reaches it over Tailscale.
 - **Frontend** — React 19 + Vite, `react-chessboard`, `chess.js`, `socket.io-client`.
 - **Infra** — Docker Compose with three services (`db`, `backend`, `frontend`);
   in production a Caddy reverse proxy fronts the app with automatic HTTPS.
 
 ## Running Locally
 
-Requires Docker and a `GROQ_API_KEY`.
+Requires Docker and an OpenAI-compatible LLM. On homeserver that is the shared
+Qwen. It needs no key.
 
 ```bash
-cp .env.example backend/.env   # then paste your GROQ_API_KEY
+cp .env.example backend/.env   # then set LLM_BASE_URL if needed (below)
 docker compose up --build      # → http://localhost:8080
 ```
+
+Where the backend finds the LLM (`LLM_BASE_URL`):
+
+- Backend run from a shell on homeserver: leave it unset. The default,
+  `http://127.0.0.1:8080/v1`, is the shared LLM.
+- Backend in a Compose container on homeserver: set
+  `LLM_BASE_URL=http://10.0.2.2:8080/v1` in `backend/.env`. Inside a container,
+  `127.0.0.1` is the container itself.
+
+On homeserver, `docker compose up` cannot bind `127.0.0.1:8080`: the LLM owns
+that port. Run the backend from a shell instead (`docs/gotchas.md`).
+
+The LLM is shared with other apps on homeserver. Every AI move, tone move and
+explanation calls it. Play normally, but run no load or speed tests against it.
 
 Compose publishes the frontend on `127.0.0.1:8080` only — not on port 80 and not
 on a public interface — because in production Caddy is the sole public face and
@@ -165,18 +184,28 @@ integration"` runs with none present.
 
 ## Environment Variables
 
-- `GROQ_API_KEY` (required) — set in `backend/.env`. Read once at import
-  (`llm.py`), so the backend must restart to pick up a change. In production
-  a deploy that finds a new key in Parameter Store does this restart itself.
-- `GROQ_API_KEY_FILE` — production only, set by `docker-compose.prod.yml`. When
-  it is set, the key is read from that file instead, and a missing or empty file
-  stops the backend from starting. When it is not set, `GROQ_API_KEY` is used.
-  Local dev never sets it. See "Groq key in Parameter Store" below.
+There is no LLM key. The shared server checks none. `llm.py` sends a fixed
+placeholder, `not-needed`, and never reads `OPENAI_API_KEY`.
+
+`llm.py` reads the `LLM_*` values once, at import, so the backend must restart
+to pick up a change. A backend run from a shell imports `llm.py` before it
+loads `backend/.env`, so set them in the shell there.
+
+- `LLM_BASE_URL` — the LLM's OpenAI-compatible base URL. Default
+  `http://127.0.0.1:8080/v1` (the shared LLM, from a shell on homeserver).
+  Compose dev on homeserver: `http://10.0.2.2:8080/v1`. Production: required.
+  It lives in the box's root `.env` (`<DEPLOY_DIR>/.env`, gitignored), and
+  `docker-compose.prod.yml` hands it to the backend. If it is unset or empty,
+  every compose call there fails before any container changes. It is
+  `https://<homeserver MagicDNS name>/v1` and never goes in git.
+- `LLM_MODEL` — default `qwen4-35b-a3b`.
+- `LLM_REASONING_EFFORT` — default `off`. The server takes `off`, `low`, `high`
+  and `xhigh`. Unset there means `high`, which is slow, so `llm.py` always
+  sends it.
 - `DATABASE_URL` — overridden in compose to point at the `db` service.
-- Optional tuning: `LLM_MODEL` (default `qwen/qwen3.8-27b`), `LLM_REASONING_EFFORT`
-  (default `none`; set to `default` to enable thinking mode), `LLM_TIMEOUT`,
-  `LLM_MAX_TOKENS` (default `400` — the output ceiling per call; too low
-  truncates the reply into invalid JSON), `LLM_MAX_RETRIES`, `LLM_BACKOFF_BASE`,
+- Optional tuning: `LLM_TIMEOUT` (default 30 s), `LLM_MAX_TOKENS` (default
+  `400` — the output ceiling per call; too low truncates the reply into invalid
+  JSON), `LLM_MAX_RETRIES` (default 3, capped at 3), `LLM_BACKOFF_BASE`,
   `IDLE_TTL_SECONDS`.
 
 ## Production Deployment
@@ -212,33 +241,28 @@ and `git merge --ff-only <tested commit>` as the clone's owner, then runs
 `scripts/deploy.sh`:
 
 1. check `HEAD` is the tested commit;
-2. read `GROQ_API_KEY` from AWS Parameter Store into
-   `/run/phonetic-chess/groq_api_key` (tmpfs, so memory only; mode 0600, root
-   only), and turn on `docker-compose.prod.yml`, which mounts that file into
-   the backend. A failed or empty read stops here and changes nothing. When
-   the key differs from the file already there (or there is none), it also
-   leaves an empty marker, `recreate-pending`, in the same folder;
-3. `docker compose build` (a failed build changes nothing that is running);
-4. start `db` if it is down, without replacing it, and wait for it;
-5. apply `backend/schema.sql` (safe to re-run);
-6. `docker compose up -d`; then, if the marker is there,
-   `docker compose up -d --no-deps --force-recreate backend frontend` and
-   remove the marker. The backend reads the key only when it starts, and nginx
-   looks up the backend only when it starts. The marker stays after a failed
-   run, so the next deploy still recreates;
-7. health check: `GET http://127.0.0.1:8080/api/sessions/deploy-healthcheck`
+2. `docker compose build`, with `docker-compose.prod.yml` turned on
+   (`COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml`). Compose reads
+   `LLM_BASE_URL` from the root `.env`. If it is unset or empty, this step fails
+   and nothing changes. A failed build changes nothing that is running either;
+3. start `db` if it is down, without replacing it, and wait for it;
+4. apply `backend/schema.sql` (safe to re-run);
+5. `docker compose up -d`. A changed `LLM_BASE_URL` changes the backend's
+   config, so this recreates the backend;
+6. health check: `GET http://127.0.0.1:8080/api/sessions/deploy-healthcheck`
    must answer `404` (nginx, backend and a database query all worked).
 
+The deploy makes no AWS call on the box and keeps no key.
+
 If a step fails, the job goes red with the box's output. Nothing rolls back. A
-failed key read, build or schema step leaves the old containers serving. A
-failed step 6 or 7 may leave new containers up but unhealthy. Fix it on `main`; the next
-deploy re-runs every step. A box whose `main` has local commits or changes
-fails at the merge and is left as it was.
+missing `LLM_BASE_URL`, a failed build or a failed schema step leaves the old
+containers serving. A failed step 5 or 6 may leave new containers up but
+unhealthy. Fix it on `main`; the next deploy re-runs every step. A box whose
+`main` has local commits or changes fails at the merge and is left as it was.
 
 Deploy logs are public in the Actions tab if the repo is public. They hold no
-secrets: the scripts never print `backend/.env`, the Groq key, the environment,
-compose config or container logs. On a failed key read, only the AWS error code
-is printed (for example `AccessDeniedException`).
+secrets and no private host names: the scripts never print `backend/.env`, the
+root `.env`, `LLM_BASE_URL`, the environment, compose config or container logs.
 
 #### One-time setup (AWS console and GitHub settings)
 
@@ -323,99 +347,177 @@ is printed (for example `AccessDeniedException`).
 The next push to `main` deploys. To see it, open the run in the Actions tab;
 the `deploy` job prints the box's output when it ends.
 
-#### Groq key in Parameter Store
+#### The LLM over Tailscale (admin, before merging)
 
-The key lives in AWS Systems Manager Parameter Store as an encrypted
-SecureString, not in a plain file on the box. Each deploy reads it with the
-box's own instance role and writes it to memory only (`/run` is tmpfs). The
-backend reads it from a mounted file, so it is never in the container's
-environment or in Docker's on-disk container config. GitHub never sees it.
-Standard parameters cost nothing.
+The backend's LLM calls go to homeserver's shared Qwen over Tailscale. The EC2
+box joins the tailnet and only dials out. homeserver serves the LLM on HTTPS
+443 with `tailscale serve`. The Tailscale policy is the only access control:
+the LLM has no key.
 
-Do steps 1-4 **before** merging the change that adds this. Until they are
-done, every deploy stops at the key read and leaves the old containers
-serving.
+These steps need `sudo` on homeserver, the Tailscale admin console and the
+EC2 box. Agents cannot do them. Use placeholders as written here, and never
+put a real machine name, tailnet name or tailnet IP in git: the repo is public.
 
-1. **Check the box the way the deploy sees it.** Systems Manager → Run Command
-   → Run command → `AWS-RunShellScript`, target the instance, commands:
+Do steps 1-5 **before** merging the change that adds this. Steps 6-7 come after.
+
+1. **Serve the LLM on homeserver.** As the admin account:
 
    ```bash
-   aws --version            # must be aws-cli/2.x
-   stat -f -c %T /run       # must print tmpfs
-   swapon --show            # should print nothing (swap could write memory to disk)
-   grep PRETTY_NAME /etc/os-release
-   docker compose version
+   sudo tailscale serve --bg 8080
+   tailscale serve status
    ```
-2. **Create the parameter.** Systems Manager → Parameter Store → Create
-   parameter. Name `/phonetic-chess/GROQ_API_KEY`, tier Standard, type
-   SecureString, KMS key `alias/aws/ssm` (the default). Paste the key as the
-   value. Using the console keeps it out of any shell history.
-3. **Let the box read it.** IAM → Roles → the instance role (the one with
-   `AmazonSSMManagedInstanceCore`) → Add permissions → Create inline policy,
-   JSON (put in your region and account id):
+
+   `--bg 8080` serves `http://127.0.0.1:8080` (the LLM) on HTTPS port 443, in
+   the background. The certificate is for the MagicDNS name only, so the URL
+   is always `https://<homeserver MagicDNS name>/v1`
+   (`https://<homeserver>.<tailnet>.ts.net/v1`), never the IP. `status` must
+   show that name on HTTPS, proxying to `http://127.0.0.1:8080`. If `serve`
+   prints a link to turn on HTTPS certificates, open it and turn them on.
+2. **The access policy** (Tailscale admin console → Access controls). It is
+   already set, in grants form:
 
    ```json
    {
-     "Version": "2012-10-17",
-     "Statement": [{
-       "Effect": "Allow",
-       "Action": "ssm:GetParameter",
-       "Resource": "arn:aws:ssm:REGION:ACCOUNT_ID:parameter/phonetic-chess/GROQ_API_KEY"
-     }]
+     "tagOwners": {
+       "tag:phonetic-ec2": ["autogroup:admin"]
+     },
+     "hosts": {
+       "homeserver": "<homeserver tailnet IP>"
+     },
+     "grants": [
+       {"src": ["tag:phonetic-ec2"], "dst": ["homeserver"], "ip": ["tcp:443"]},
+       {"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]}
+     ]
    }
    ```
 
-   `AmazonSSMManagedInstanceCore` already lets the box read every parameter in
-   the account, so this one only writes the intent down. Keep that in mind
-   before you store other secrets in Parameter Store. No `kms:Decrypt` line is
-   needed for the default `aws/ssm` key.
-4. **Check the read.** Same Run Command, put in your region:
+   Type the real tailnet IP in the console only, never in a file in this repo.
+   The first grant lets the EC2 box reach homeserver on 443 and nothing else.
+   The second keeps your own devices' access.
+
+   - **Warning:** the default policy allows everything. Under it, every device
+     on the tailnet can use the LLM, and reach the EC2 box too.
+   - **Warning:** when you replace the default, keep the `autogroup:member`
+     grant (or one like it). Without it you lock your own devices out.
+3. **Put EC2 on the tailnet.** Install Tailscale on the box (Tailscale's Linux
+   install docs), then:
 
    ```bash
-   aws ssm get-parameter --name /phonetic-chess/GROQ_API_KEY --with-decryption --region REGION --query Parameter.Name --output text
+   sudo tailscale up --advertise-tags=tag:phonetic-ec2
    ```
 
-   It must print `/phonetic-chess/GROQ_API_KEY`: the name, not the key. An
-   `AccessDeniedException` that mentions KMS means the key needs a
-   `kms:Decrypt` permission after all.
-5. **Merge and deploy.** The deploy must go green. Play one move against the
-   AI. Then, on the box, in the clone:
+   The flag was checked against `tailscale up --help` of Tailscale 1.106.6.
+   Then check the host itself reaches the LLM; this prints only the
+   HTTP status, and must print `200`:
 
    ```bash
-   C=$(sudo docker compose ps -q backend)
-   sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $C | grep -cx 'GROQ_API_KEY_FILE=/run/secrets/groq_api_key'   # must print 1
-   sudo docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' $C | grep -cx /run/secrets/groq_api_key   # must print 1
+   curl -s -o /dev/null -w '%{http_code}\n' https://<homeserver MagicDNS name>/v1/models
+   ```
+4. **Set it on EC2 before merging.** Add one line to `<DEPLOY_DIR>/.env` (the
+   root `.env`, next to `docker-compose.yml`; gitignored):
+
+   ```
+   LLM_BASE_URL=https://<homeserver MagicDNS name>/v1
    ```
 
-   These print counts only, never values.
-6. **Only then remove the old copy.** Delete the `GROQ_API_KEY=` line from the
-   box's `backend/.env`. Keep the file: compose still reads the other
-   settings from it. Re-run the deploy, then check:
+   Edit it as the clone's owner with an editor (for example `nano .env`). That
+   creates the file only if it is absent. Never overwrite it: Compose may
+   already read other values from it. Use the MagicDNS name, never the IP: the
+   certificate names only the MagicDNS name, so TLS would fail. Check, from
+   `<DEPLOY_DIR>`: `grep -c '^LLM_BASE_URL=https://' .env` must print `1`.
+
+   Then check that a container on the stack's network reaches the LLM. This
+   uses the same Docker DNS as the backend, and prints only the HTTP status.
+   Find the network's name with `sudo docker network ls` (it is
+   `<project>_default`, where `<project>` is the clone folder's name):
 
    ```bash
-   sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $(sudo docker compose ps -q backend) | grep -c '^GROQ_API_KEY='   # must print 0
+   sudo docker run --rm --network <project>_default \
+     -e U='https://<homeserver MagicDNS name>/v1' python:3.12-slim \
+     python -c "import os, urllib.request as r; print(r.urlopen(os.environ['U'] + '/models', timeout=10).status)"
    ```
 
-**After a reboot** `/run` is empty, and nothing starts on its own (the
-services have no restart policy, as before). Re-run the `deploy` job of the
-latest `ci` run on `main` (Actions tab → that run → Re-run jobs). An older run
-fails its `HEAD` check. Never start the stack with a bare
-`docker compose up -d` on the box: without the production file, the backend
-has no key.
+   It must print `200`. If it fails with a name error (`Name or service not
+   known`) while the host's `curl` in step 3 works, Docker's DNS is skipping
+   the host's tailnet resolver. The admin fixes it in Docker's daemon config:
+   set `dns` in `/etc/docker/daemon.json` to Tailscale's MagicDNS resolver
+   first (its address is in Tailscale's DNS docs), then the VPC's Amazon DNS
+   server, so builds still resolve public names. If the file already exists,
+   add the key and keep the rest. Then `sudo systemctl restart docker`. That
+   stops the running stack (the services have no restart policy): re-run the
+   latest `deploy` job, as after a reboot (below), then run the check again.
+   Never put the IP in `LLM_BASE_URL` to get around this.
+5. **Clear old LLM settings on EC2 before merging.** Compose loads the box's
+   `backend/.env` into the backend, and its values beat the new defaults (an
+   old model name would reach llama.cpp). From `<DEPLOY_DIR>`:
 
-**To change the key**, update the parameter, then re-run the deploy. The
-deploy sees the new key and recreates the backend and frontend, so open games
-lose their connection for a few seconds and then reconnect. No manual restart.
+   ```bash
+   grep -oE '^(LLM_MODEL|LLM_REASONING_EFFORT|LLM_MAX_TOKENS|LLM_TIMEOUT|LLM_MAX_RETRIES)=' backend/.env
+   ```
+
+   It prints names only, never values. Delete each line it names, with an
+   editor. Run it again: it must print nothing. Keep the file: Compose still
+   reads it.
+6. **Merge.** The deploy runs. If it fails on a missing `LLM_BASE_URL`, nothing
+   changed: fix the root `.env` and re-run the job.
+7. **Check it works.** On the box, from `<DEPLOY_DIR>`:
+
+   ```bash
+   sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T backend \
+     python -c "import os, urllib.request as r; print(r.urlopen(os.environ['LLM_BASE_URL'] + '/models', timeout=10).status)"
+   ```
+
+   It must print `200`. Then play one single-player move against the AI and
+   see its chat line. A fallback move, which the engine picks when the LLM
+   fails, has no chat line.
+
+**To change the URL later**, edit the line in the root `.env` and re-run the
+deploy. `up -d` sees the changed config and recreates the backend. To force a
+recreate by hand, from `<DEPLOY_DIR>`:
+
+```bash
+sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps --force-recreate backend frontend
+```
+
+The frontend is recreated too, because its nginx looks up the backend only
+when it starts. Open games lose their connection for a few seconds, then
+reconnect.
+
+**After a reboot** of the EC2 box nothing starts on its own (the services have
+no restart policy). Re-run the `deploy` job of the latest `ci` run on `main`
+(Actions tab → that run → Re-run jobs). An older run fails its `HEAD` check.
+Never start the stack with a bare `docker compose up -d` on the box: without
+the production file, the backend uses the dev default URL, finds no LLM, and
+every AI move is an engine move. After a reboot of homeserver, check
+`tailscale serve status` there: the `--bg` setting should persist.
+
+#### Retiring the Groq key
+
+Optional cleanup, as admin, once step 7 works. Nothing reads the old key any
+more.
+
+1. Systems Manager → Parameter Store: delete the `/phonetic-chess/GROQ_API_KEY`
+   parameter.
+2. IAM → Roles → the instance role: delete the inline policy statement that
+   allows `ssm:GetParameter` on that parameter. Keep the
+   `AmazonSSMManagedInstanceCore` managed policy: Run Command needs it.
+3. On the box, from `<DEPLOY_DIR>`: `grep -c '^GROQ_API_KEY=' backend/.env`
+   counts the old key line without printing it. If it prints `1`, delete that
+   line with an editor.
+4. On the box: `sudo rm -rf /run/phonetic-chess` (the old tmpfs key folder; a
+   reboot clears it too).
+5. In the Groq console, delete the key.
 
 ## Cost & Abuse Protection
 
 Roughly **~$14/mo** (EC2 `t4g.small` + 20 GB gp3 + attached Elastic IP), plus the
-domain and capped Groq usage. EC2 is fixed-cost; the real spend risk is Groq (every
-tone move hits the LLM). Key protections:
+domain. The LLM has no per-token bill: it runs on homeserver. But it is shared
+with other apps there, so a flood of LLM calls slows them all. Run no load or
+speed tests against it. Key protections:
 
-- **Groq spending cap** — set a monthly hard limit in the Groq console; when hit,
-  the existing retry logic surfaces a friendly "try again" instead of running up a
-  bill.
+- **Shared LLM** — every tone move, AI move and explanation calls it. When it is
+  down or slow, AI turns fall back to an engine move, and a tone move or an
+  explanation shows a friendly "try again".
 - **AWS Budgets + Cost Anomaly Detection** — alert (and optionally auto-stop EC2)
   on unexpected spend.
 - **App-level rate limiting** (Flask-Limiter behind the proxy) is the recommended
