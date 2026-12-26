@@ -457,3 +457,34 @@ Disputes. Scope #3 against invariants and gates: keep R6 with `httpx`. It is the
 - scope 4: **Applied.** C7 asks whether `deploy-app` and the template accept external `llm-phonetic-chess`.
 - scope 5: **Applied.** C7 says "owner and mode printed, admin accepts" instead of "works".
 - scope 6: **Applied.** Same as gates 1.
+
+## Review round 3
+
+Three fresh graders on the round 2 changes. Findings copied as written.
+
+### invariants
+
+Round 2 fixes checked against the real files: all landed. Old-text anchors in `docs/project.md` (lines 58, 99, 168, 169) match what G5/G6/G7 expect. `checks\s+no\s+key` and the old `apps` text exist today in the files the plan edits. No invariant is broken by a round 2 change.
+
+1. low - C1/C2 and Design 4 step 2, wording. C1/C2 say they run "while the root `.env` holds only scratch values". Dev's root `.env` may already hold the real `DB_PASSWORD` for the dev volume `phonetic-chess-dev_db_data`. Overwriting it with `x` locks dev out of that volume (Postgres ignores later password changes), and the plan never says to restore it. Fix: say C1/C2 run in a scratch copy of the two compose files (in the scratchpad dir) with a scratch `.env`, so the real root `.env` is not touched until C4.
+
+2. low - Design 4 step 2. It says the admin copies the old `.env` "before removing that user", but "Server facts" says the `apps` user is already gone. The sentence tells the admin to do something that can no longer happen. Fix: replace with "if the old stack folder still exists, copy its `.env`; if it is gone and `pg` holds data, stop and ask".
+
+SAME AS gates round 3: none. Gates found no problem; I agree.
+SAME AS scope round 3 #1 for my #2 (apps user already gone, "before removing that user").
+
+### gates
+
+None.
+
+Checked: `checks\s+no\s+key` (case-insensitive) hits today in `llm.py:15`, `.env.example:25`, README 198 and `docs/architecture.md:489` (wrapped "server checks no key"). The planned replacement text hits no G5 or G6 pattern. `test_compose_files.py` matches only on its docstring "apps stack" (line 3), which the plan edits. The `apps` fixture name and `test_g3_llm_network_*` test name match no pattern. R6 asserts are numeric and R6 stays a regression check.
+
+Cross-check with the other lenses: invariants and scope files were still placeholders when read, so no SAME AS / DISPUTE marks.
+
+### scope
+
+1. low - Design 4, README step 2 (DB_PASSWORD note). It says the admin copies the old `.env` "before removing that user". The plan's server facts say the `apps` user is already gone, so the order cannot be followed and the note implies the old folder is still there. Smallest fix: "if the old `.env` still exists, the admin copies its `DB_PASSWORD`; if it is lost and `pg` holds data, stop and ask the owner." Drop "before removing that user".
+
+Checked, no finding: README intro order (steps 1-3 before merge, step 4 `deploy-app` after) matches C7 and "Done when"; no extra step added. C7 holds only things dev cannot see. The new gotchas line, the `checks\s+no\s+key` pattern, the C1 `grep` extractor and the A2 stop-and-ask are each one line and needed. R6 stays a regression check, not a gate.
+
+Cross-check: gates file says none (no conflict). Invariants file was still a placeholder when read, so no SAME AS / DISPUTE marks.
