@@ -1,0 +1,142 @@
+# llm-tailscale: the AI's LLM calls go to homeserver's Qwen over Tailscale
+
+_Status: draft 2026-12-25. Risk: high._
+
+Asked by the user: "now that homeserver can be accessed using a tailscale tunnel, change the groq llm to use the local homeserver llm". Production stays on AWS EC2 (CI `deploy` job, `scripts/deploy.sh`, `scripts/ci-deploy.sh`, `docker-compose.yml` + `docker-compose.prod.yml`). Only the LLM calls move.
+
+User decisions, 2026-12-25: EC2 on the tailnet: "Not yet, I'll add it". Reach: "tailscale serve + ACL". Key: "Yes, ACL only". Fallback: "Drop Groq fully".
+
+Facts from the coordinator, 2026-12-25:
+- The user has already set the policy, using grants: `tag:phonetic-ec2` → a `hosts` alias `homeserver`, on `tcp:443` only, and `autogroup:member` → `*`.
+- `tailscale serve --bg 8080` serves HTTPS on 443, with a certificate for the MagicDNS name only. So `LLM_BASE_URL` must be `https://<homeserver MagicDNS name>/v1`, never the 100.x IP. Neither value goes in git.
+- The backend runs in a container. If the container cannot resolve the name, the fix is on the admin side (container DNS), never a hardcoded IP.
+
+## Goal
+
+1. **Every AI move would fall back on homeserver.** `llm.py` calls Groq with a Groq key. llama.cpp answers HTTP 500 to `reasoning_format` (measured for PR #11), and with no effort sent it thinks at `high`, which is slow.
+2. **The box has no way to name the LLM.** The URL holds a private tailnet name, so it cannot be in git. If it is missing, every AI move silently becomes an engine move.
+3. **Docker on EC2 may not resolve MagicDNS names.** The backend container would get "name not found" while the host works.
+4. **A dead Groq key path.** The Parameter Store read, the tmpfs key file, the key-change recreate, `GROQ_API_KEY_FILE` and their docs and tests guard a key that no longer exists.
+5. **Admin steps are missing.** Agents cannot run `sudo` on homeserver or touch AWS. The user needs the exact steps.
+6. **Public repo.** No tailnet name, tailnet IP or admin name may enter git.
+
+**Done when**
+- G1-G7 seen failing first, then pass. R1-R3 pass. Verify passes in Docker on homeserver and in CI.
+- C1-C5 done, output in the PR body (C1 gives one real AI move's time).
+- The user has OK'd the invariant changes below.
+
+## Design
+
+### 1. `backend/controller_operations/llm.py`
+- Delete `_read_groq_key`, `GROQ_API_KEY`, `GROQ_BASE_URL`.
+- `LLM_BASE_URL = os.environ.get("LLM_BASE_URL") or "http://127.0.0.1:8080/v1"`. The default is the shared LLM from a dev shell. It must work there: `application.py` imports `llm` (via `controller.sessions` → `sessions_ops`) before `load_dotenv()` runs, so the dev shell never sees `backend/.env` at import time. Production cannot fall back to it (Design 2).
+- `OpenAI(api_key="not-needed", ...)` as a literal. No `LLM_API_KEY` knob: the user said no key, and the smallest change is no setting. An explicit `api_key` also means the SDK never reads `OPENAI_API_KEY` (C2).
+- `LLM_MODEL` defaults to `qwen4-35b-a3b`. `LLM_REASONING_EFFORT` defaults to `off`. Both calls send `extra_body={"reasoning_effort": LLM_REASONING_EFFORT}` only. Old `llm_calls` rows keep `none`, no backfill. llama.cpp sends no `completion_tokens_details`, so `reasoning_tokens` stays NULL (R1).
+- `SDK_MAX_RETRIES` goes from 3 to 1. Why: on a shared CPU box, a timed-out request goes back into the same queue. Three retries make the worst wait 4 × 30 s, more than nginx's default 60 s read timeout on `/api/` for `say`. One retry still covers a tunnel blip. `llm_calls.sdk_max_retries` records the new value.
+- `LLM_TIMEOUT` stays 30 and `LLM_MAX_TOKENS` stays 400, until C1 measures. Rewrite the Groq comments (rate-limit bucket, withdrawn model, pre-emptive refusal) to say why for llama.cpp: 400 caps how long one reply holds a slot shared with other apps. Docstrings say "the LLM", not "Groq".
+- `backend/tests/conftest.py`: unless `LLM_LIVE` is set, force `LLM_BASE_URL=http://127.0.0.1:9/v1` (a closed port) before any import. A test that forgets its fake must fail, not call the shared LLM. Today a missing key makes Groq answer 401. With no key, the default would really answer.
+
+### 2. Where `LLM_BASE_URL` lives on the box
+We use the box's **root `.env`** (`<DEPLOY_DIR>/.env`, gitignored by `.gitignore:2`). The value is `https://<homeserver>.<tailnet>.ts.net/v1`. `docker-compose.prod.yml` reads it as `LLM_BASE_URL: ${LLM_BASE_URL:?set LLM_BASE_URL in the .env next to docker-compose.yml}` under `backend.environment`. Compose reads that file for `${}` (A1).
+
+We weighed three places. **`backend/.env`** needs no new machinery, but unset only shows when the backend runs, so AI moves fall back silently. To make it loud, `llm.py` would need a production-only switch. **A Parameter Store String** keeps the AWS read and region plumbing this feature removes. **The root `.env`** is loud and early: unset or empty, every compose call fails at `docker compose build`, before any container changes, and the old version keeps running. It is also not `backend/.env`, so the deploy invariant ("never reads, prints or changes `backend/.env`") holds. A changed value changes the backend's config, so `up -d` recreates it (A2). README also gives a forced recreate of `backend frontend` for a URL change, and says in bold: set it on EC2 before merging.
+
+`docker-compose.prod.yml` keeps its role as the production-only override. Its Groq secret goes. `deploy.sh` keeps `export COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml`.
+
+### 3. Docker DNS on EC2
+The repo adds no DNS setting. Container DNS is the admin's side, per the coordinator, and this keeps every 100.x address out of git. The likely failure: the host uses systemd-resolved. Docker then forwards container lookups to the upstream resolvers, which skips resolved's per-link tailnet route, so `*.ts.net` returns NXDOMAIN while the host itself resolves fine. README has two checks, and both print only an HTTP status:
+- **Before the merge:** `docker run --rm --network <project>_default -e U=https://<homeserver MagicDNS name>/v1 python:3.12-slim python -c "<urllib GET U+'/models', print .status>"`. Expect `200`. Using the compose network matters: it uses the same embedded DNS as `backend`.
+- **After the deploy:** `docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T backend python -c "<same, reading os.environ['LLM_BASE_URL']>"`. Expect `200`.
+
+If the name does not resolve, the documented fix is admin-side: Docker's daemon DNS setting on the box. Point it at Tailscale's resolver first, then the VPC resolver, so builds still resolve public names. Then restart Docker and re-run the check. Never put the IP in `LLM_BASE_URL`: TLS would fail. C5 checks the daemon setting's name against Docker's docs.
+
+### 4. Remove the Groq key path
+- `scripts/deploy.sh`: delete the region check, `secret_dir`, step 2 (the Parameter Store read, the tmpfs check, the key file, `recreate-pending`) and the `--force-recreate` block. Steps left: sha check, HEAD check, build, db, schema, `up -d`, health. Without a key there is nothing to compare, and a URL change recreates the backend through its config (Design 2).
+- `scripts/ci-deploy.sh`: the box command becomes `sh scripts/deploy.sh {sha}`. Drop the region argument from the heredoc and its comment. `AWS_REGION` is still validated and exported, because the runner's own `aws` calls need it. `.github/workflows/ci.yml` is unchanged: no step reads the key.
+- Delete `backend/tests/test_groq_key_file.py`. Move these tests to the new spec: `test_deploy_script.py` (G3), `test_ci_deploy_script.py` (G4), `test_llm_call_log.py:101,106` (`GROQ_BASE_URL` → `LLM_BASE_URL`), and the `reasoning_format == "hidden"` asserts in `test_move_prompt_shape.py:288` and `test_machine_readable_move_prompt.py:254`, which become "key absent".
+- `frontend/src/modules/GameView/GameView.jsx:274` shows players "Groq is unavailable right now, please try again in a moment". It becomes "The AI is unavailable right now, please try again in a moment". Added by the main session: outside the brief's file list, but no other task runs next to this one, and the old text would be false (A8).
+- Docs. `docker-compose.yml` header. `.env.example`: drop Groq, add a commented `LLM_BASE_URL` (dev default) and the `off` and `qwen4-35b-a3b` defaults. `docs/project.md`: CI note, the Commands note on paid calls, Stack, Infra, Paid calls (the LLM is free but shared: no load tests; `LLM_LIVE` plus the judge are still asked first), the invariants below, and the Verify-in-Docker commands restored verbatim from `git show cb1f634:docs/project.md` (homeserver has no venv or node). `docs/architecture.md:28,73,482-496,540`. `docs/gotchas.md`: delete the `api.groq.com` and Parameter Store entries. Make the `backend/.env` restart entry provider-neutral. Add two: the 8080 clash on homeserver, and the in-container DNS check. `handoff.md`.
+
+### 5. README admin steps (no real names, placeholders only)
+In order, all before the merge except the last two:
+1. On homeserver, as the admin account: `sudo tailscale serve --bg 8080` (the help's own example form), then `tailscale serve status`. This serves HTTPS on 443 with a certificate for the MagicDNS name only.
+2. The policy, which the user has already set, written out in grants form. `tagOwners` for `tag:phonetic-ec2`. A `hosts` alias `homeserver: <homeserver tailnet IP>`, typed in the admin console only. Two grants: `{"src":["tag:phonetic-ec2"],"dst":["homeserver"],"ip":["tcp:443"]}` and `{"src":["autogroup:member"],"dst":["*"],"ip":["*"]}`. Two warnings. First, the default allow-all policy lets every tailnet device use the LLM, and reach the EC2 box. Second, replacing the default must keep your own access (the `autogroup:member` grant), or you lock yourself out. An optional policy `tests` block is included only if C5 confirms it works with grants.
+3. On EC2: install Tailscale, then `sudo tailscale up --advertise-tags=tag:phonetic-ec2` (C5 checks the flag).
+4. **Set it on EC2 before merging.** Create `<DEPLOY_DIR>/.env` with one line, `LLM_BASE_URL=https://<homeserver MagicDNS name>/v1`. The MagicDNS name, never the IP. Run the pre-merge container check (Design 3) and get `200`.
+5. Merge. If the deploy fails on a missing `LLM_BASE_URL`, nothing changed: fix the file and re-run the job.
+6. Run the post-deploy check, then play one single-player AI move and see a chat line (a fallback move has none). Then, optionally, delete what is no longer used, as admin: the `/phonetic-chess/GROQ_API_KEY` parameter, the instance role's `ssm:GetParameter` statement (keep its SSM-managed policy: Run Command needs it), any `GROQ_API_KEY` line in the box's `backend/.env`, `/run/phonetic-chess`, and the key in the Groq console. These go under a heading `#### Retiring the Groq key`.
+
+## Invariants this keeps
+- Every move is legal. When the LLM is down or the tunnel fails, AI turns play `rank_moves`' first move, checked against the full legal set, with NULL context. `say` and `explain` fail with their existing errors.
+- `LLM_MAX_RETRIES` stays capped at 3. A missing value stays null. The game never reads analysis tables.
+- The AI chat line, `HEARD`/`CHAT`/`CHAT_SUMMARY` and `ai_mood` are untouched.
+- One gunicorn worker. `schema.sql` is untouched. The test suite only touches the throwaway database.
+- Compose publishes only `127.0.0.1:8080`. Nothing new listens on the tailnet: the box only dials out.
+- The deploy never reads, prints or changes `backend/.env`. It never prints environment, compose config or container logs. It is off until `DEPLOY_ENABLED`. One deploy at a time. Actions pinned to SHAs.
+
+## Gates
+All fast tier, in `backend/tests/`. Comment lines (first non-blank `#`) are dropped first, except in G6.
+
+- **G1** `test_llm_provider.py`. Imports `llm` in a fresh process with env `PATH`, `HOME` only and prints values.
+  - Empty env: exit 0. `LLM_BASE_URL == "http://127.0.0.1:8080/v1"`, and `str(_client.base_url).rstrip("/")` equals it. `LLM_MODEL == "qwen4-35b-a3b"`. `LLM_REASONING_EFFORT == "off"`. `_client.api_key == "not-needed"`. `LLM_MAX_TOKENS == 400`. `_client.timeout == 30`. `_client.max_retries == 1`.
+  - Env `LLM_BASE_URL=http://10.0.2.2:8080/v1`, `OPENAI_API_KEY=K_SENTINEL`, `GROQ_API_KEY_FILE=/nonexistent`: exit 0 (today: non-zero). Base URL is that value. `api_key == "not-needed"`. 0 `K_SENTINEL` in the output.
+  - `LLM_BASE_URL=""` gives the default.
+  - `LLM_REASONING_EFFORT=high` gives `CallLog(...).call_record()["reasoning_effort"] == "high"` and `["sdk_max_retries"] == 1`.
+  - `hasattr` is False for all 4 of `GROQ_API_KEY`, `GROQ_BASE_URL`, `_read_groq_key`, `LLM_API_KEY`.
+- **G2** `test_llm_provider.py`, with a fake client that records kwargs. One call each to `pick_move_with_llm` and `pick_ai_move_with_llm` (via `_client_override`) and to `explain_move_with_llm` (via `monkeypatch.setattr(llm, "_client", fake)`), after `monkeypatch.setattr` of the three `LLM_*` constants to the literals. Each of the 3 calls: `extra_body == {"reasoning_effort": "off"}` (1 key), `max_tokens == 400`, `model == "qwen4-35b-a3b"`.
+- **G3** `test_deploy_script.py`, moved to the new spec. With `AWS_REGION` and `DEPLOY_SECRET_DIR` unset: rc 0. Steps are exactly `[rev-parse, build, up --no-recreate db, pg_isready, psql, up -d, curl]`, 7 steps. 0 `aws` calls (the stub records them). 0 `--force-recreate`. Every docker call sees `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml`. The script's non-comment text has 0 each of `aws `, `GROQ`, `get-parameter`, `recreate`, `tmpfs`. The first-failing-step, 30-tries, bad-argument, HEAD and root tests stay, on the new step list. Removed with the key: the 0600/tmpfs/region/failed-read/empty-value tests and key-change G1-G5, R1, R2.
+- **G4** `test_ci_deploy_script.py`. The 8th SSM command is exactly `sh scripts/deploy.sh {sha}`. 0 of the 8 commands hold `AWS_REGION`. The box run's stub logs `deploy.sh {SHA}`. `BAD_INPUTS` keeps both `AWS_REGION` cases.
+- **G5** `test_compose_prod.py`, on `docker-compose.prod.yml`.
+  - Services are exactly `[backend]`. `LLM_BASE_URL: ${LLM_BASE_URL:?` appears 1 time, in `backend`. 0 each of `GROQ`, `secrets:`, `env_file`, `dns:`, `extra_hosts`.
+  - On `docker-compose.yml`: 0 `LLM_BASE_URL`, 0 `dns:`, 0 `secrets:`.
+- **G6** `test_no_groq.py`, raw text.
+  - `backend/tests/test_groq_key_file.py` does not exist.
+  - Case-insensitive `groq` count is 0 in: `backend/controller/`, `backend/controller_operations/`, `backend/*.py`, `scripts/`, both compose files, `.env.example`, `.github/workflows/ci.yml`, `docs/project.md`, `docs/architecture.md`, `docs/gotchas.md`, `frontend/src/`, `frontend/index.html`. In `README.md`, every line with `groq` lies under `#### Retiring the Groq key`, before the next heading.
+  - `llm.py` has exactly 2 non-comment lines with `LLM_BASE_URL` (its definition and `base_url=LLM_BASE_URL`). That keeps the URL out of log calls.
+- **G7** `test_llm_provider.py`. In the pytest process, with `LLM_LIVE` unset: `llm.LLM_BASE_URL == "http://127.0.0.1:9/v1"`, and the client's base URL matches.
+
+Regression (pass before and after):
+- **R1** `CallLog.add_attempt(..., usage=U)` with `completion_tokens_details=None`: `reasoning_tokens is None`, and `prompt_tokens` and `completion_tokens` are kept.
+- **R2** `test_public_repo.py`, revived from `cb1f634`. A guard for later commits, not a failing-first gate.
+  - Same walk and skips.
+  - Allowed IPv4 is {`127.0.0.1`, `0.0.0.0`, `10.0.2.2`, `172.17.0.2`}. Any other address fails, which covers 100.64.0.0/10. The README's resolver advice names Tailscale's resolver in words, not as an address.
+  - The `tailscale` word ban is dropped. Instead, 0 matches of `(?i)[a-z0-9-]+\.ts\.net\b` in every file but itself, `plans/` included. The placeholder `<homeserver>.<tailnet>.ts.net` and `*.ts.net` do not match.
+  - The `PRIVACY_EXTRA_NEEDLES` part is kept (homeserver only; unset in CI).
+- **R3** The existing AI-fallback tests in `test_single_player_ai.py` (a raised LLM call → `rank_moves`) pass unchanged.
+
+Checks (output in the PR body):
+- **C1** Dev live check, 3 calls total, not a load test. In `python:3.12-slim` with the Verify venv, `LLM_BASE_URL=http://10.0.2.2:8080/v1`, call `pick_ai_move_with_llm`, `pick_move_with_llm` and `explain_move_with_llm` once each on the start position. Print seconds per call, uci in python-chess's legal set (True), `say` non-None, and intent and rationale non-empty. If an AI move takes over 20 s, log it in `handoff.md` and the PR. Over 30 s fails C1: stop and report. The tailnet path is first used by README step 6.
+- **C2** SDK source in that venv, file:line in the PR: an explicit `api_key` skips `OPENAI_API_KEY`; `extra_body` is merged into the body; `base_url` gets a trailing slash; which errors `max_retries` retries.
+- **C3** Real Compose on homeserver, with a scratch root `.env` (`LLM_BASE_URL=https://example.invalid/v1`) and a scratch `backend/.env`. `docker compose -f docker-compose.yml -f docker-compose.prod.yml config --format json`, piped to python, prints only whether `backend.environment.LLM_BASE_URL` equals the scratch value (True). Without the root `.env`: non-zero exit, and stderr names `LLM_BASE_URL`.
+- **C4** Privacy grep of added lines, excluding `plans/` and `test_public_repo.py`, run once per pattern with the hit count pasted: `[a-z0-9-]+\.ts\.net`, IPv4 outside the allowed set, `gsk_`, and the extra needles. Expected 0 each.
+- **C5** Check every README command against `--help`: the saved serve help, plus `tailscale up --help`, `docker run --help`, `docker compose exec --help` and `dockerd --help` (the daemon DNS option) on homeserver. Check the policy grant keys (`tagOwners`, `hosts`, `grants` with `src`/`dst`/`ip`, `autogroup:member`, and `tests` with grants) against Tailscale's docs. A key that cannot be checked is marked unverified in the README.
+
+## Assumptions
+- A1 Compose reads `<project dir>/.env` for `${}`, and `:?` fails on unset or empty. C3 proves this on Compose 2.40.3. README has the box check `docker compose version`.
+- A2 A changed interpolated `environment:` value recreates `backend` on `up -d`. README forces a recreate after a URL change anyway.
+- A3 The EC2 bridge network reaches homeserver's tailnet IP through the host's `tailscale0` (Docker masquerade). The Design 3 checks prove it.
+- A4 `tailscale serve --bg` persists across reboots. Its Let's Encrypt certificate passes `certifi`. It does not time out a 30 s reply.
+- A5 llama.cpp, started with no key, ignores `Bearer not-needed`. C1 shows it.
+- A6 The EC2 host likely uses systemd-resolved (Amazon Linux 2023), so the container DNS check may fail at first. The fix is admin-side (Design 3).
+- A8 The GameView message change is a wording fix, not a product change: the old text names a provider that is gone.
+- A7 C1's time on direct `10.0.2.2` is close to production. Tailscale adds the network trip.
+
+## Out of scope (to `BACKLOG.md` and `handoff.md`)
+- On homeserver, `docker compose up` cannot bind `127.0.0.1:8080`, because the LLM owns it. The port is fixed by an invariant.
+- nginx resolves `backend` once at start. A plain backend recreate depends on the deploy health check to catch a stale address. This is not new.
+- Old `plans/` and `.claude/` still name Groq. Rate limiting and open CORS.
+
+## Invariant changes (needs the user's OK)
+1. Old: "Secrets are never logged and never returned by the API. `GROQ_API_KEY` never reaches a log line, an error body or the frontend bundle. A player token goes only to its own player: never into a log line or a socket broadcast."
+   New: "Secrets are never logged and never returned by the API. A player token goes only to its own player: never into a log line or a socket broadcast. The production `LLM_BASE_URL` names a private host: it lives only in the box's root `.env`, never in git, an API response, the frontend bundle or CI output, and the backend never logs it."
+2. Old: "`deploy.sh` reads `GROQ_API_KEY` from Parameter Store into a 0600 root-only file on tmpfs and never prints it. (Rewritten with the user's approval, 2026-12-16, `plans/param-store-secrets.md`.)"
+   New: "`deploy.sh` makes no AWS call and never prints `LLM_BASE_URL`. (Rewritten with the user's approval, 2026-12-16, `plans/param-store-secrets.md`, and <date>, `plans/llm-tailscale.md`.)" The rest of that invariant stays word for word.
+
+New invariants (additions):
+- N1 No LLM key exists. `llm.py` sends the placeholder `not-needed` and never reads `OPENAI_API_KEY`. The Tailscale policy (only `tag:phonetic-ec2` → homeserver:443) is the only access control on the production LLM.
+- N2 In production, `LLM_BASE_URL` comes only from `docker-compose.prod.yml`'s `${LLM_BASE_URL:?…}`. Unset or empty, the deploy fails before any container changes.
+- N3 The repo is public. Git never holds a tailnet machine name, any tailnet IP (100.64.0.0/10), or the admin account's name. Placeholders like `<homeserver>.<tailnet>.ts.net` are allowed. `LLM_BASE_URL` always uses the MagicDNS name, never an IP.
+- N4 The test suite never reaches a real LLM unless `LLM_LIVE` is set.
+
+## Open questions
+- Q1 (Invariants, Stop and ask): the two rewrites above. Nothing else goes to the user. I found no reason to keep any Groq piece. `docker-compose.prod.yml` stays, but holds only the URL. `AWS_REGION` stays in `ci-deploy.sh` for the runner's own AWS calls.
