@@ -252,15 +252,18 @@ repo):
    sudo git clone https://github.com/yoman321/phonetic-chess.git /srv/stacks/phonetic-chess
    sudo chmod 700 /srv/stacks/phonetic-chess
    ```
-2. Write its `.env`. If it is missing, start from the template, then edit it:
+2. Write its `.env`. If it is missing, start from the template (the `test`
+   keeps an existing `.env`, and its `DB_PASSWORD`, from being overwritten),
+   then edit it:
 
    ```bash
-   sudo install -m 600 /srv/stacks/phonetic-chess/.env.example /srv/stacks/phonetic-chess/.env
+   sudo test -e /srv/stacks/phonetic-chess/.env || sudo install -m 600 /srv/stacks/phonetic-chess/.env.example /srv/stacks/phonetic-chess/.env
    sudoedit /srv/stacks/phonetic-chess/.env
    sudo chmod 600 /srv/stacks/phonetic-chess/.env
    ```
 
-   Set `LLM_API_KEY` to this app's key. On a fresh install, set a new
+   Add the line `LLM_API_KEY=<this app's key>` (an `.env.example` from before
+   this change has no such line). On a fresh install, set a new
    `DB_PASSWORD` (`openssl rand -hex 24`). If a stack ever ran under the old
    service user, its database needs that stack's old `DB_PASSWORD`, unchanged:
    Postgres set it when the data folder was made and ignores later changes.
