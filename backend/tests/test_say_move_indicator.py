@@ -62,7 +62,7 @@ def test_indicator_clears_on_mapped_api_error(socketio, monkeypatch):
 
 
 def test_indicator_clears_on_unexpected_exception(socketio, monkeypatch):
-    """A bad GROQ_API_KEY raises AuthenticationError, which no except branch
+    """A bad LLM_API_KEY raises AuthenticationError, which no except branch
     maps. RuntimeError stands in for any exception type say_move does not name."""
     def _unmapped(*_a, **_k):
         raise RuntimeError("AuthenticationError: invalid api key")
