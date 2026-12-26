@@ -26,7 +26,7 @@ Build review: round 1 (`plans/per-app-llm-network.impl-review.md`, 2 mediums and
 
 ## In progress
 
-Checks C1-C3 (compose config facts with scratch values, missing key stops `up`, does the LLM check keys) and the C4 dev run (one Qwen AI move, `outcome = 'ok'`) are not done: the session's permission check stopped both commands, and they wait for the user's OK. The dev run uses its own project name (`pc-netkey-dev`), a scratch root `.env` in this worktree with a random `DB_PASSWORD` and a throwaway key, and `down -v` on that project only afterwards. Not pushed; no pull request yet.
+C4 dev run done (2026-12-25, project `pc-netkey-dev`, throwaway key): Qwen's AI move e7e5 on ply 2, `outcome = 'ok'`, matches the played move, legal, 1 attempt; torn down with `down -v` on that project only. Dev's own `phonetic-chess-dev_db_data` is untouched. Checks C1-C3 (compose config facts with scratch values, missing key stops `up`, does the LLM check keys) are not done: the session's permission check stopped that command, and it waits for the user's OK. Verify passed again on the last code commit.
 
 ## For the user (agents cannot do these)
 
@@ -42,4 +42,4 @@ Before merging: the C7 list in the plan and the pull request (the admin account 
 
 ## Next step
 
-Run C1-C4 (with the user's OK), re-run Verify on the last commit, then push and open the pull request with the C7 list.
+The pull request is open. Run C1-C3 once the user allows it and add the output to the pull request body. Then the admin account works through the C7 list before the merge.
