@@ -32,4 +32,4 @@ Before merging, the README section "The LLM over Tailscale (admin, before mergin
 
 ## Next step
 
-Build review (three lenses, verifiers), fix, then push and open the PR.
+Build review round 1 running (`83c3179`): security `a212ff78c6c9425fb`, gates-plan `acbde3bf0a5c974ed`, rules `ac1db3018f8040af2`. Then cross-check, verifiers, fix, push, PR.
