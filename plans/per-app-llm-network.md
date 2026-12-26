@@ -1,6 +1,6 @@
 # per-app-llm-network: own LLM network and key, no `apps` user
 
-_Status: draft 2026-12-25. Risk: high._
+_Status: frozen 2026-12-25. Risk: high._
 
 Asked by the user: "remove the apps role if not needed anymore, and anything associated with it if not needed. keep dev role so that I can use it for building". For reaching the LLM securely they picked "Per-app networks", then "Write the plan".
 
@@ -63,7 +63,7 @@ The value comes only from `.env`, never a literal in a compose file. `llm.py`: o
   - Deployment, lines 209-210: "run by root through `sudo deploy-app`, from `/srv/stacks/phonetic-chess`".
   - One-time setup, rewritten, with no `sudo -u apps` and no `/home/apps`. The intro at lines 230-231 changes: steps 1-3 prepare the server and can run before a merge; step 4 deploys `origin/main`, so it runs after. Then a list of what the server runbook (the admin account) must already have done: the internal network `llm-phonetic-chess` with the LLM container on it as `llm`; this app's key in llama-server's key file; `/srv/stacks` exists, root-owned, mode 700; `/data/clients` root-owned. No runbook commands are written here. Then the steps:
     1. `sudo git clone ... /srv/stacks/phonetic-chess`, then `sudo chmod 700` it. `deploy-app` checks out commits there as root: nobody edits or commits in it.
-    2. If `.env` is missing: `sudo install -m 600 .env.example .env` in that folder (full paths in the README). Then `sudoedit` it. A fresh install makes a new `DB_PASSWORD` (`openssl rand -hex 24`). If a stack ever ran under the old apps user, its `pg` needs that stack's old `DB_PASSWORD`, unchanged (Postgres set it at init and ignores later changes): the admin copies the old `.env` out of the old stack folder before removing that user. If `pg` holds data and the old password is lost, stop and ask the owner. Add the app's `LLM_API_KEY`. Then `sudo chmod 600` again. (No `/home/apps` path and no backticked `apps`: G5 bans both.)
+    2. If `.env` is missing: `sudo install -m 600 .env.example .env` in that folder (full paths in the README). Then `sudoedit` it. A fresh install makes a new `DB_PASSWORD` (`openssl rand -hex 24`). If a stack ever ran under the old apps user, its `pg` needs that stack's old `DB_PASSWORD`, unchanged (Postgres set it at init and ignores later changes): if the old stack folder's `.env` still exists, the admin copies its `DB_PASSWORD`. If it is lost and `pg` holds data, stop and ask the owner. Add the app's `LLM_API_KEY`. Then `sudo chmod 600` again. (No `/home/apps` path and no backticked `apps`: G5 bans both.)
     3. Data folder. If `/data/clients/phonetic-chess/pg` is missing: `sudo install -d /data/clients/phonetic-chess/pg` (root-owned, empty, nothing migrated). If it exists, leave it: never delete, re-init or `chown -R` it. If the first `up` logs a permission error on the data dir, stop and ask the owner.
     4. Port check and deploy, as today.
     5. `projects.conf`, as today. Skip if already listed.
@@ -120,7 +120,7 @@ All backend pytest, fast tier, unit, no YAML library. G1-G4 use the text rules o
 - **G4** `test_secrets_stay_server_side.py::test_g7_env_example_holds_no_value`: the uncommented, non-blank lines of `.env.example` are exactly `["DB_PASSWORD=", "LLM_API_KEY="]`. Tightened from 1 required line to 2, and still no value.
 - **G5** new `backend/tests/test_no_apps_user.py`, raw text.
   - Files (9): `compose.yaml`, `compose.dev.yaml`, `.env.example`, `README.md`, `docs/project.md`, `docs/architecture.md`, `docs/gotchas.md`, `backend/controller_operations/llm.py`, `backend/tests/test_compose_files.py`.
-  - Case-insensitive, 0 matches for each of: `/home/apps`, `-[ugo]\s+apps\b`, `apps\s+stack`, `apps\s+database`, `` `apps` ``, `checks\s+no\s+key`. The last one catches the stale "checks no key" text, which today sits in `llm.py:15`, `.env.example:25` and README 198.
+  - Case-insensitive, 0 matches for each of: `/home/apps`, `-[ugo]\s+apps\b`, `apps\s+stack`, `apps\s+database`, `` `apps` ``, `checks\s+no\s+key`. The last one catches the stale "checks no key" text, which today sits in `llm.py:15`, `.env.example:25`, README 198 and `docs/architecture.md:489` (wrapped).
   - `compose.yaml` and `README.md` each hold `/srv/stacks/phonetic-chess` at least 1 time.
   - Today `README.md` alone has 5 `/home/apps` (lines 210, 236, 241, 242, 278).
 - **G6** same file, raw text, the same 9 files, case-sensitive.
@@ -147,7 +147,7 @@ Regression (pass before and after; not failing-first):
 - **C1** As `dev`, with scratch values on the command line (`DB_PASSWORD=x LLM_API_KEY=x docker compose ... config --format json`).
   - Dev merge: 1 port (`127.0.0.1:8091`), no external network, no `llm-phonetic-chess`.
   - `compose.yaml` alone: `llm-phonetic-chess` is external, the backend is on `[default, llm-phonetic-chess]`, and the published ports are exactly `127.0.0.1:8090`. (`dev` cannot run `deploy-app`, so its port check is not claimed.)
-  - Only extracted facts go in the PR, never the config. `config` inlines `env_file`, so C1 and C2 run while the root `.env` holds only scratch values (`x`), before dev's real key goes in for C4. The output is piped straight into `grep -o` / `grep -c` for the named facts (`"host_ip"`, `"published"`, `"external"`, `llm-phonetic-chess`), so only counts and those fields print. `config` never runs with a real `.env`.
+  - Only extracted facts go in the PR, never the config. `config` inlines `env_file`, so C1 and C2 run while the root `.env` holds only scratch values (`x`), before dev's real key goes in for C4. This worktree has no root `.env` today (gitignored, fresh worktree), so C1/C2 write a scratch one here. The main checkout's `.env` is never touched. For C4 the worktree `.env` then gets dev's real key and a `DB_PASSWORD` that matches the dev volume in use. The output is piped straight into `grep -o` / `grep -c` for the named facts (`"host_ip"`, `"published"`, `"external"`, `llm-phonetic-chess`), so only counts and those fields print. `config` never runs with a real `.env`.
 - **C2** Missing key fails loudly. Run `config` on `compose.yaml` with the root `.env` holding only `DB_PASSWORD=x` and `LLM_API_KEY` unset in the shell. Expect a non-zero exit and an error that names `LLM_API_KEY`. Paste that line.
 - **C3** Does the shared LLM check keys yet? Run `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/v1/chat/completions`, with no key. The body is empty, so nothing is generated. 401 means keys are checked. Any other code means not yet. On 2026-12-25 it gave 400 (A7); run it again at build time.
 - **C4** Dev run, the dev-first evidence. Same volume rules as `plans/homeserver-qwen.md` C2: paste `docker volume ls`, and run `down -v` only on this branch's own volumes.
@@ -488,3 +488,14 @@ Cross-check with the other lenses: invariants and scope files were still placeho
 Checked, no finding: README intro order (steps 1-3 before merge, step 4 `deploy-app` after) matches C7 and "Done when"; no extra step added. C7 holds only things dev cannot see. The new gotchas line, the `checks\s+no\s+key` pattern, the C1 `grep` extractor and the A2 stop-and-ask are each one line and needed. R6 stays a regression check, not a gate.
 
 Cross-check: gates file says none (no conflict). Invariants file was still a placeholder when read, so no SAME AS / DISPUTE marks.
+
+## Decisions round 3
+
+No disputes. Invariants 2 and scope 1 are the same finding.
+
+- invariants 1: **Applied another way.** No scratchpad copy needed: this worktree has no root `.env` today (gitignored, fresh worktree). C1 now says C1/C2 write a scratch `.env` here and never touch the main checkout's `.env`. For C4 the worktree `.env` gets dev's real key and a `DB_PASSWORD` that matches the dev volume in use.
+- invariants 2: **Applied.** README step 2 drops "before removing that user", since the `apps` user is already gone. It now says: if the old stack folder's `.env` still exists, copy its `DB_PASSWORD`; if it is lost and `pg` holds data, stop and ask.
+- gates: no findings. G5's note also lists `docs/architecture.md:489`, a fourth "checks no key" hit the grader found. Design 4 already edits lines 487-489.
+- scope 1: **Applied.** Same as invariants 2.
+
+The plan is frozen: status set to `frozen 2026-12-25`.
