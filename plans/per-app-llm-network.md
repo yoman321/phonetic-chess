@@ -181,3 +181,107 @@ Regression (pass before and after; not failing-first):
 4. Edit the docs: README, `docs/architecture.md`, `docs/gotchas.md`, and `docs/project.md` (the approved rule text).
 5. Run Verify in Docker, with `PRIVACY_EXTRA_NEEDLES` on the command line. Then C1, C2, C3, C5, C6. Then the C4 dev run.
 6. Rewrite `handoff.md`. Push, then open the PR with the gates, checks, decisions, assumptions and open items.
+
+## Review round 1
+
+Three graders (invariants, gates, scope), cross-checked. Findings copied as written; `SAME AS` marks show duplicates, kept where first raised.
+
+### invariants
+
+Not checked: the installed `openai` SDK (no host venv; C6 covers it in Docker), `~/templates/client-compose.yaml`, the real server state (network, key file, `/srv/stacks`, owner of `/data/clients/phonetic-chess/pg`).
+
+1. medium - Design 2 / A5, invariant "Secrets never logged or returned". `llm.py` lines 351, 361 and 380 store `f"{type(e).__name__}: {e}"` in `llm_call_attempts.error_detail`, and line 354 re-raises `TimeoutError(str(e))`. With a real key, a 401 now flows through this path. A5 assumes llama-server's 401 body holds no key. No gate covers it. Fix: add a unit test in `test_llm_provider.py`: a fake client raises a 401 `APIStatusError` with `LLM_API_KEY=K_SENTINEL`; assert `K_SENTINEL` is in no attempt row's `error_detail` and not in the `TimeoutError` text. State the server-body part as an assumption in the PR.
+
+2. medium - Design 1, Checks C4 and "Order of work", dev-first and first-deploy risk. The dev run drops `llm-phonetic-chess`, so nothing before merge exercises the network, the `llm` alias or the key against llama-server. `deploy-watch` deploys `main` once CI is green, so the first real test is a production deploy. The plan never says the merge must wait for the server runbook (network, key in `/srv/stacks/phonetic-chess/.env`). Fix: in "Done when" and the PR body, say the merge waits for the admin to confirm the runbook. Add a pre-merge check run by the admin account (for example `docker compose config` as root with the real `.env`, reporting only an extracted fact).
+
+3. medium - A4 and README step 3, data loss. "Existing data stays" rests on an unverified claim that the postgres entrypoint takes over `pg` on rootful Docker. The old folder was written under the `apps` user; its owner is unknown to the plan. Fix: make "existing `pg` folder is usable by rootful postgres" a runbook precondition the admin confirms (for example `sudo ls -ln`). Add a README step 3 line: if the first `up` shows a permission error on the data dir, stop and ask. Step 3 must never recreate or `chown -R` existing data.
+
+4. low - Gate G6 and `compose.yaml:70`. The comment "The only service on the shared llm network" is not in Design 1's edit list, and both G6 patterns miss it (they need a backtick or `network` before `llm`). Fix: list the comment edit in Design 1 and add G6 pattern `\bllm\s+(Docker\s+)?network`. SAME AS gates #2.
+
+5. low - Rule changes 1-3 versus G5/G6. The gates need the new `docs/project.md` text, but nothing says what happens if the user declines one rule change: G5/G6 could never pass and "never relax a gate" blocks the work. Fix: add to Order step 1: a declined rule change means re-planning the gates, not editing them mid-build.
+
+6. low - Invariant "no documented command prints compose config with secrets filled in". C1 and C2 run `docker compose config` with scratch values, which is safe, but the plan does not say `config` is never run with the real stack `.env` in anything the repo documents. Fix: one sentence in C1, and no `config` command in README.
+
+Cross-check with the other lenses:
+
+7. medium - Rule changes 1-3 have no positive gate (from gates #4, which I agree with and which is an invariant gap). G5/G6 only forbid old text, so the build could delete the old Invariants wording and write none of the new. The invariants "backend is the only service on `llm-phonetic-chess`", "DB password and LLM key only from `.env`, `up` refuses without either" and the public-repo clause would then be ungated. Fix: as gates #4: assert in `docs/project.md` that `llm-phonetic-chess`, `LLM_API_KEY` in the template-rule line, and `/srv/stacks/phonetic-chess` in the public-repo line each appear at least once.
+
+8. low - G5 raw `apps stack` count can miss a line-wrapped phrase (gates #1: README 195-196). I did not check those README lines myself. If true, the stale prose passes with gates green. Fix: use `apps\s+stack` and list that bullet in the README edit.
+
+SAME AS gates #6 (G5 "exactly 1" `/srv/stacks/phonetic-chess` in `compose.yaml` is brittle) - I noted it in review and agree: use "at least 1".
+
+Scope lens cross-check:
+
+SAME AS scope #2 and #11 for my #3 (existing `pg` data). SAME AS scope #12 for my #2 (merge waits for the runbook). SAME AS scope #9 for my #4. SAME AS scope #5 for my #8 (README 195-196 wrap; scope also lists README 112, 116 and 139).
+
+My #7 stands, narrowed after scope's dispute: I accept that G5/G6 should not grow. The invariants rewrite is a Stop-and-ask item, and "invariant with no gate" is the check this lens exists for. Smallest fix: one short test, 3 asserts on `docs/project.md` (`llm-phonetic-chess` at least 1; `LLM_API_KEY` at least 1; `/srv/stacks/phonetic-chess` at least 1). No extra prose gates over README or architecture. Scope #4 (trim G5/G6 to config and code files) does not conflict with this.
+
+9. low - Scope #8 and #1 agree with a gap I did not list: README step 2 (`sudoedit` of a file that does not exist) and the dev-run line 106 must name `LLM_API_KEY`. Without that, the required-key invariant leaves a dev run failing with no doc pointer. Fix: as scope #1 and #8.
+
+### gates
+
+1. medium - G5, `apps stack` count. G5 counts the raw string `apps stack`. README lines 195-196 read "in the apps" then a newline then "stack", so G5 cannot see it. The plan's README edit list also never names that Environment Variables line. Fix: match `apps\s+stack` and add that bullet to the README edit list.
+
+2. medium - G6, leftover `llm network` text. Both regexes need a backtick before `llm` or the word `network` before `llm`. The comment at `compose.yaml:70` ("the shared llm network", no backticks) matches neither. The plan's Design 1 never lists that comment, so a stale comment would ship with all gates green. Fix: add a third G6 pattern `\bllm\s+(Docker\s+)?network`. The new name has `-` after `llm`, so it is not hit. Also list the line-70 comment in Design 1.
+
+3. low - G5 count. The plan says "README alone has 6 `/home/apps`". The real count is 5 (lines 210, 236, 241, 242, 278). Fix: say 5.
+
+4. medium - Rule changes 1-3 in `docs/project.md` have no positive gate. G5 and G6 only forbid old text, so the build could delete the old text and add none. Fix: assert `llm-phonetic-chess` at least 1 time in `docs/project.md`, `${VAR:?}` or `LLM_API_KEY` in the template-rule line, and `/srv/stacks/phonetic-chess` in the public-repo line. Each fails today.
+
+5. low - G5/G6 file list omits `backend/tests/test_compose_files.py`. Its docstring says "the apps stack" and "only the backend joins `llm`". A3 and Design 4 promise a docstring update that nothing checks. Fix: add that file to the list, or drop the promise.
+
+6. low - G5, "exactly 1" `/srv/stacks/phonetic-chess` in `compose.yaml`. It reads raw text, so a second mention in a comment breaks it. Fix: use "at least 1".
+
+7. low - G3 gates the key only by text shape. C2 is the only behavioral proof of `:?`, and C2 is PR evidence, not a test. Fix: in G3 use `_nested(be, "environment", "LLM_API_KEY: ${LLM_API_KEY:?")`. State in the plan that C2 is the only behavioral proof.
+
+8. low - R1 and the dev merge. Only the text lines `networks: !reset {}` and `networks: !override [default]` are tested. C1 alone proves the merge drops `llm-phonetic-chess`. Fix: say so in the plan.
+
+9. low - G4 and `.env.example`. A live empty `LLM_API_KEY=` makes `cp .env.example .env` then `up` fail by design. The `:?` form also rejects an empty value, which is correct. Keep the README Dev run step that says to fill it in. (G1, G2 and G4 do fail on today's files for missing behavior. R3 and R4 match the real tests.)
+
+Cross-check with the other lenses:
+
+10. low - G5 banned strings miss `apps database` (README line 139: "the apps database"). It passes G5 and stays stale. Fix: add `apps\s+database` to G5. SAME AS scope #5.
+
+11. medium - Invariants #1 (secret in `error_detail` on a 401) is a real gate gap for the secrets invariant. No gate puts `K_SENTINEL` through the failure path, and R3/R4 only cover where the key is read. I did not check this. Agree with its fix, a unit test in `test_llm_provider.py`.
+
+SAME AS invariants #4 (gates #2), invariants #8 (gates #1), invariants #7 (gates #4), scope #9 (gates #2), scope #10 (gates #3).
+
+DISPUTE scope #4 (in part): the 3 asserts on `docs/project.md` from my #4 are small, and the Invariants are what the plan changes under stop-and-ask, so they need a gate. Agree G5/G6 could shrink: keep config and code files, and fold G6 into G5's file. Scope #4's own point that README and docs wording can be left to review is fine, but then `apps\s+stack` (my #1) should apply only to the gated files. Scope also asks to drop README from G5. That would remove the only gate that fails today on the README `/home/apps` steps, so keep `README.md` in G5.
+
+DISPUTE invariants #5 (in part): "a declined rule change means re-planning" is already the rule in AGENTS.md (a gate that cannot pass is a plan defect: fix the plan, re-grade). It needs no plan text.
+
+Not mine to judge: invariants #2, #3, #6, scope #1-3, #6-#8, #11, #12 are not about gates.
+
+### scope
+
+1. medium - Design 4, README One-time setup step 2. `sudoedit` cannot "write `.env` from `.env.example`": the file does not exist yet, so the admin starts from an empty editor. Fix: add `sudo cp /srv/stacks/phonetic-chess/.env.example /srv/stacks/phonetic-chess/.env` before `sudoedit`, then `chmod 600`. The mode-700 folder keeps it private until the chmod.
+
+2. medium - Design 4, README step 3 and A4. "Existing data stays" under root and rootful Docker is unproven. A `pg` folder written by the old rootless `apps` stack holds sub-uid files. A4 argues the entrypoint `chown -R` fixes that, but no step checks it, and "skip if it exists" hides the case. Fix: say that on a fresh install `pg` is empty and nothing is migrated. Leave a folder left by the old `apps` stack to the admin. Drop the "existing data stays" claim, or put it behind a check.
+
+3. medium - Design 4, README step 1. `sudo git clone ... /srv/stacks/phonetic-chess` assumes `/srv/stacks` exists. The prerequisites list says only "root-owned". Fix: add "`/srv/stacks` exists, mode 700" to the prerequisites, or `sudo install -d -m 700 /srv/stacks` in step 1. Also say that `deploy-app` checks out commits as root in this clone, so nobody edits or commits there.
+
+4. low - Gates G5 and G6, size. Two new prose-grep test files over 8 files is more than the task needs. `docs/project.md` says docs are checked by review, not by a gate. G1-G4 already prove the behavior. Fix: keep G5 for the config and code files only (`compose.yaml`, `compose.dev.yaml`, `.env.example`, `llm.py`). Fold G6 into the same file, or leave README and docs wording to review. (Gates #4 asks for more gates on docs: that pulls the other way. Choose one: gate the docs or review them.)
+
+5. low - Design 4 and A3, README prose not listed. README still says "the apps stack" at lines 112, 116 and 195-196, and "the apps database" at line 139. Line 139 passes G5 and stays stale. Fix: list README lines 112, 116, 139 and 195-196 in Design 4, and add `apps database` to the G5 banned strings. SAME AS gates #1 for the 195-196 part.
+
+6. low - Out of scope and Order of work. The plan sends "a wrong key still falls back" to `BACKLOG.md`, but `BACKLOG.md` is in neither the file list nor the order of work. Fix: add `BACKLOG.md` to step 4.
+
+7. low - Rule change 3 and `test_public_repo.py`. The plan widens the public-repo allowlist in prose only. It does not say whether `test_public_repo.py` encodes the `apps` allowance. Grep showed no `apps` match there, so likely nothing to change. Fix: say so in the plan, so R2 is not a guess.
+
+8. low - Design 4, README line 106. The dev-run block says only "then set DB_PASSWORD". A copy of the new `.env.example` fails `up` by design until `LLM_API_KEY` is set. Fix: name `LLM_API_KEY` on that exact line. The plan lists the dev-run change but not this line. Gates #9 reaches the same point.
+
+Added after reading the other lenses:
+
+9. low - Design 1, `compose.yaml` line 70 comment ("the shared llm network"). Design 1 lists only the header comment, so a stale comment can ship. SAME AS gates #2 (the part about listing it). Fix: list line 70 in Design 1.
+
+10. low - G5 count. SAME AS gates #3: README holds 5 `/home/apps`, not 6 (lines 210, 236, 241, 242, 278). I counted the same five.
+
+11. medium - SAME AS invariants #3 for my #2 (existing `pg` data under rootful Docker). Add from invariants: step 3 must never recreate or `chown -R` existing data, and a permission error on first `up` means stop and ask.
+
+12. medium - Order of work, merge timing. From invariants #2: `deploy-watch` deploys `main` once CI is green, and the dev run never uses `llm-phonetic-chess`. A merge before the server runbook is done fails the deploy at the network. Fix: state in "Done when" that the merge waits for the admin to confirm the runbook. I agree this is a real gap I missed.
+
+DISPUTE invariants #7 and gates #4 (in part): they ask for more positive prose gates on `docs/project.md`. That grows scope against my #4. Rule changes need the user's approval, and the PR review checks the text. If the user wants a gate, one short test (3 asserts on `docs/project.md`) is enough, not G5/G6 widened.
+
+Withdrawn: my earlier dispute of gates #6. I agree "at least 1" for `/srv/stacks/phonetic-chess` in `compose.yaml` (invariants agrees too).
+
+Checked, no finding: no change to Models or Skills tables, `AGENTS.md` or `.github/workflows/ci.yml`. A grep of `.github`, `.claude`, `backend/Dockerfile`, `backend/scripts` and frontend config found no reference to `apps`, `/home/apps` or the shared `llm` network. Server-side work stays out of the repo. The invariants file was still a placeholder when I read it, so nothing from that lens is cross-checked yet.
