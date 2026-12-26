@@ -458,3 +458,14 @@ Round 2 fixes checked against the plan body: all landed. G8, the R4 `APIStatusEr
 - scope #2 + gates #1 (gates cross-check SAME AS): **Applied** (scope's fix). R4 drops its `APIStatusError` case and keeps `APIConnectionError` and `APITimeoutError`. Invariants' dispute rejected: a directly built `APIStatusError` carries only the message the test writes, never SDK-built text, and after the build G8 case 2 asserts the exact text `APIStatusError` whatever the message.
 - gates #2: **Applied.** G5's block runs to the next unindented line, or to end of file when there is none (as after the build).
 - gates #3: **Applied.** G7 imports `_ai_game`, `E4_ROW` and `_db` from `tests.test_single_player_ai`, as `test_ai_chat_voice.py:32` already does. The note on G7's later asserts asks for no change.
+
+## Deviation after freeze (2026-12-25): the user's real Tailscale setup
+
+Found after the build, from the user's own setup, which the starting session checked on homeserver. The plan assumed HTTPS on 443 to the MagicDNS name (Design 3, Design 5 steps 1-4, A4, A6, N1, N3). The user set up and tested this instead:
+
+- homeserver: `sudo tailscale serve --bg --tcp=80 tcp://127.0.0.1:8080`, a plain TCP forward, tailnet only, no web handlers, no Funnel. HTTPS was dropped: the TLS handshake failed with no certificate, and `--http` mode answers 404 to a bare-IP request because it routes by Host header.
+- Policy (grants): `tag:phonetic-ec2` → `homeserver` on `tcp:80`; `autogroup:member` → `*`; `tagOwners` `{"tag:phonetic-ec2": []}`; `hosts` `homeserver` → the real tailnet IP (a policy `tests` block naming `homeserver` fails until it holds the real IP).
+- EC2 joined with a one-off tagged auth key (tagged devices have key expiry off). From EC2, `curl http://<homeserver tailnet IP>/v1/models` returned the model list.
+- So `LLM_BASE_URL` is `http://<homeserver tailnet IP>/v1`. No MagicDNS name, no certificate, no container DNS lookup. WireGuard encrypts the hop.
+
+What changed: docs and one compose comment only. README steps 1-4 (serve command, grants text with `tcp:80` and empty `tagOwners`, auth-key join, homeserver key-expiry warning, IP URL, container check without the DNS fix), the `LLM_BASE_URL` env entry, `docs/project.md` Stack and the new invariants N1 and N3 (N3 now: the real URL holds homeserver's tailnet IP, typed only into the box's root `.env`), `docs/architecture.md`, `docs/gotchas.md` (the DNS entry is replaced by a tunnel-down / key-expiry entry), `docker-compose.prod.yml` header comment. N1 and N3 are new in this pull request, so this is not a change to an existing invariant. The two rewrites the user OK'd are untouched. No code assumed HTTPS: `llm.py` reads only `LLM_BASE_URL`. Build review round 2 checks this change.

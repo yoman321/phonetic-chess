@@ -18,9 +18,11 @@ Built:
 
 Checked: gates G1-G8 seen failing first (33 failed), then Verify in Docker passes (backend 487 passed, 11 allowed skips, skip check ok; frontend 20 tests, lint, build). C1 live calls 1.1-1.4 s; C2 SDK source (openai 1.109.1); C3 real compose config; C4 privacy grep 0; C5 flags and policy keys checked.
 
+Deviation after freeze (plan, last section): the user's real Tailscale setup is a plain TCP forward on tailnet port 80 (`tailscale serve --bg --tcp=80 tcp://127.0.0.1:8080`), so `LLM_BASE_URL` is `http://<homeserver tailnet IP>/v1`, not HTTPS to a MagicDNS name. Docs and one compose comment changed; no code.
+
 ## For the user (agents cannot do these)
 
-Before merging, the README section "The LLM over Tailscale (admin, before merging)", steps 1-5: `tailscale serve` on homeserver, the policy, EC2 on the tailnet, `LLM_BASE_URL` in the box's root `.env` with the in-container check, and clearing old `LLM_*` keys from the box's `backend/.env`. The EC2-over-Tailscale path was never tested from dev.
+Before merging, the README section "The LLM over Tailscale (admin, before merging)", steps 1-5: `tailscale serve` on homeserver, the policy, EC2 on the tailnet, `LLM_BASE_URL=http://<homeserver tailnet IP>/v1` in the box's root `.env` with the in-container check, turning off homeserver's node key expiry, and clearing old `LLM_*` keys from the box's `backend/.env`. The EC2-over-Tailscale path was never tested from dev.
 
 ## Backlog (BACKLOG.md is gitignored, so listed here too)
 

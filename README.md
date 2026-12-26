@@ -197,7 +197,7 @@ loads `backend/.env`, so set them in the shell there.
   It lives in the box's root `.env` (`<DEPLOY_DIR>/.env`, gitignored), and
   `docker-compose.prod.yml` hands it to the backend. If it is unset or empty,
   every compose call there fails before any container changes. It is
-  `https://<homeserver MagicDNS name>/v1` and never goes in git.
+  `http://<homeserver tailnet IP>/v1` and never goes in git.
 - `LLM_MODEL` — default `qwen4-35b-a3b`.
 - `LLM_REASONING_EFFORT` — default `off`. The server takes `off`, `low`, `high`
   and `xhigh`. Unset there means `high`, which is slow, so `llm.py` always
@@ -350,9 +350,10 @@ the `deploy` job prints the box's output when it ends.
 #### The LLM over Tailscale (admin, before merging)
 
 The backend's LLM calls go to homeserver's shared Qwen over Tailscale. The EC2
-box joins the tailnet and only dials out. homeserver serves the LLM on HTTPS
-443 with `tailscale serve`. The Tailscale policy is the only access control:
-the LLM has no key.
+box joins the tailnet and only dials out. homeserver forwards TCP port 80 on
+its tailnet address to the LLM with `tailscale serve`. Plain HTTP is fine
+here: Tailscale's WireGuard tunnel encrypts the traffic between the two
+machines. The Tailscale policy is the only access control: the LLM has no key.
 
 These steps need `sudo` on homeserver, the Tailscale admin console and the
 EC2 box. Agents cannot do them. Use placeholders as written here, and never
@@ -363,90 +364,92 @@ Do steps 1-5 **before** merging the change that adds this. Steps 6-7 come after.
 1. **Serve the LLM on homeserver.** As the admin account:
 
    ```bash
-   sudo tailscale serve --bg 8080
+   sudo tailscale serve --bg --tcp=80 tcp://127.0.0.1:8080
    tailscale serve status
    ```
 
-   `--bg 8080` serves `http://127.0.0.1:8080` (the LLM) on HTTPS port 443, in
-   the background. The certificate is for the MagicDNS name only, so the URL
-   is always `https://<homeserver MagicDNS name>/v1`
-   (`https://<homeserver>.<tailnet>.ts.net/v1`), never the IP. `status` must
-   show that name on HTTPS, proxying to `http://127.0.0.1:8080`. If `serve`
-   prints a link to turn on HTTPS certificates, open it and turn them on.
+   This is a plain TCP forward: tailnet port 80 goes to the LLM on
+   `127.0.0.1:8080`, in the background. `status` must show only TCP port 80
+   to `127.0.0.1:8080`, tailnet only, with no web handlers and no Funnel.
+   Why not HTTPS or `--http`: HTTPS needs a certificate for the MagicDNS name,
+   and the `--http` mode routes by the Host header, so a request to the bare
+   IP gets a 404. The URL is always `http://<homeserver tailnet IP>/v1`.
 2. **The access policy** (Tailscale admin console → Access controls). It is
    already set, in grants form:
 
    ```json
    {
      "tagOwners": {
-       "tag:phonetic-ec2": ["autogroup:admin"]
+       "tag:phonetic-ec2": []
      },
      "hosts": {
        "homeserver": "<homeserver tailnet IP>"
      },
      "grants": [
-       {"src": ["tag:phonetic-ec2"], "dst": ["homeserver"], "ip": ["tcp:443"]},
+       {"src": ["tag:phonetic-ec2"], "dst": ["homeserver"], "ip": ["tcp:80"]},
        {"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]}
      ]
    }
    ```
 
    Type the real tailnet IP in the console only, never in a file in this repo.
-   The first grant lets the EC2 box reach homeserver on 443 and nothing else.
-   The second keeps your own devices' access.
+   The `hosts` entry must hold that real IP: a policy `tests` block that names
+   `homeserver` fails with "unknown user or host" until it does. The first
+   grant lets the EC2 box reach homeserver on port 80 and nothing else. The
+   second keeps your own devices' access. An empty `tagOwners` list means only
+   admins, or an auth key an admin makes, can apply the tag.
 
    - **Warning:** the default policy allows everything. Under it, every device
      on the tailnet can use the LLM, and reach the EC2 box too.
    - **Warning:** when you replace the default, keep the `autogroup:member`
      grant (or one like it). Without it you lock your own devices out.
-3. **Put EC2 on the tailnet.** Install Tailscale on the box (Tailscale's Linux
+3. **Put EC2 on the tailnet.** In the admin console, make a one-off auth key
+   tagged `tag:phonetic-ec2`. Install Tailscale on the box (Tailscale's Linux
    install docs), then:
 
    ```bash
-   sudo tailscale up --advertise-tags=tag:phonetic-ec2
+   sudo tailscale up --auth-key=<one-off tagged auth key>
    ```
 
    The flag was checked against `tailscale up --help` of Tailscale 1.106.6.
-   Then check the host itself reaches the LLM; this prints only the
-   HTTP status, and must print `200`:
+   A tagged device has key expiry off by default. Then check the host itself
+   reaches the LLM; this prints only the HTTP status, and must print `200`:
 
    ```bash
-   curl -s -o /dev/null -w '%{http_code}\n' https://<homeserver MagicDNS name>/v1/models
+   curl -s -o /dev/null -w '%{http_code}\n' http://<homeserver tailnet IP>/v1/models
    ```
+
+   **Key expiry on homeserver.** homeserver is a user-owned, untagged device,
+   so its node key expires after 180 days unless the admin turns expiry off
+   for it (admin console → Machines → homeserver → Disable key expiry). If it
+   expires, the tunnel drops and every AI move silently becomes an engine move.
 4. **Set it on EC2 before merging.** Add one line to `<DEPLOY_DIR>/.env` (the
    root `.env`, next to `docker-compose.yml`; gitignored):
 
    ```
-   LLM_BASE_URL=https://<homeserver MagicDNS name>/v1
+   LLM_BASE_URL=http://<homeserver tailnet IP>/v1
    ```
 
    Edit it as the clone's owner with an editor (for example `nano .env`). That
    creates the file only if it is absent. Never overwrite it: Compose may
-   already read other values from it. Use the MagicDNS name, never the IP: the
-   certificate names only the MagicDNS name, so TLS would fail. Check, from
-   `<DEPLOY_DIR>`: `grep -c '^LLM_BASE_URL=https://' .env` must print `1`.
+   already read other values from it. Check, from `<DEPLOY_DIR>`:
+   `grep -c '^LLM_BASE_URL=http://' .env` must print `1`.
 
-   Then check that a container on the stack's network reaches the LLM. This
-   uses the same Docker DNS as the backend, and prints only the HTTP status.
-   Find the network's name with `sudo docker network ls` (it is
-   `<project>_default`, where `<project>` is the clone folder's name):
+   Then check that a container on the stack's network reaches the LLM, the way
+   the backend will. It prints only the HTTP status. Find the network's name
+   with `sudo docker network ls` (it is `<project>_default`, where `<project>`
+   is the clone folder's name):
 
    ```bash
    sudo docker run --rm --network <project>_default \
-     -e U='https://<homeserver MagicDNS name>/v1' python:3.12-slim \
+     -e U='http://<homeserver tailnet IP>/v1' python:3.12-slim \
      python -c "import os, urllib.request as r; print(r.urlopen(os.environ['U'] + '/models', timeout=10).status)"
    ```
 
-   It must print `200`. If it fails with a name error (`Name or service not
-   known`) while the host's `curl` in step 3 works, Docker's DNS is skipping
-   the host's tailnet resolver. The admin fixes it in Docker's daemon config:
-   set `dns` in `/etc/docker/daemon.json` to Tailscale's MagicDNS resolver
-   first (its address is in Tailscale's DNS docs), then the VPC's Amazon DNS
-   server, so builds still resolve public names. If the file already exists,
-   add the key and keep the rest. Then `sudo systemctl restart docker`. That
-   stops the running stack (the services have no restart policy): re-run the
-   latest `deploy` job, as after a reboot (below), then run the check again.
-   Never put the IP in `LLM_BASE_URL` to get around this.
+   It must print `200`. The URL holds an IP, so there is no DNS lookup to go
+   wrong inside the container. If the host's `curl` in step 3 works but this
+   does not, the container's traffic is not reaching the box's tailnet
+   interface: check the box's firewall rules for Docker's bridge network.
 5. **Clear old LLM settings on EC2 before merging.** Compose loads the box's
    `backend/.env` into the backend, and its values beat the new defaults (an
    old model name would reach llama.cpp). From `<DEPLOY_DIR>`:

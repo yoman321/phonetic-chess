@@ -494,8 +494,9 @@ that server as seen from a dev shell on homeserver. A dev container uses
 `http://10.0.2.2:8080/v1`, because inside a container `127.0.0.1` is the
 container. In production `docker-compose.prod.yml` sets it from the box's root
 `.env` as `${LLM_BASE_URL:?...}`, so unset or empty, every compose call fails
-before any container changes. The value is `https://<homeserver MagicDNS name>/v1`,
-served by `tailscale serve`; it never enters git. A changed value changes the
+before any container changes. The value is `http://<homeserver tailnet IP>/v1`:
+`tailscale serve` on homeserver forwards tailnet TCP port 80 to the LLM, and
+WireGuard encrypts the hop. It never enters git. A changed value changes the
 backend's config, so `up -d` recreates it.
 
 There is no key. The server checks none, and the Tailscale policy is the only

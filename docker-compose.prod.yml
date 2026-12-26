@@ -1,7 +1,7 @@
 # Production only: scripts/deploy.sh turns this on with
 # COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml.
 # The backend reaches homeserver's shared LLM over Tailscale. Its URL,
-# https://<homeserver MagicDNS name>/v1, names a private host, so it is never
+# http://<homeserver tailnet IP>/v1, names a private host, so it is never
 # in git: it lives in the root .env on the box, next to this file, which
 # Compose reads for ${} values. :? makes every compose call fail, before any
 # container changes, when it is unset or empty. plans/llm-tailscale.md.

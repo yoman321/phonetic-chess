@@ -34,13 +34,12 @@ Known issues, symptom → fix. Delete an entry once its cause is fixed.
   LLM owns that port, and the invariant fixes the frontend on it. Run the backend
   from a shell (`LLM_BASE_URL` unset), or run the tests with the Docker commands
   in `docs/project.md`, Verify.
-- On EC2 the host reaches `https://<homeserver MagicDNS name>/v1`, but the
-  backend container gets "name not found" and every AI move is an engine move →
-  Docker's DNS forwards container lookups to the upstream resolvers and skips
-  the host's tailnet resolver. The admin sets `dns` in `/etc/docker/daemon.json`
-  (Tailscale's DNS resolver first, then the VPC resolver) and restarts Docker
-  (README, "The LLM over Tailscale", step 4). Never put the IP in `LLM_BASE_URL`:
-  the certificate names only the MagicDNS name, so TLS would fail.
+- Every AI move is an engine move (no chat line) and the backend log shows
+  `llm_failed_fallback` with a connection error → the tunnel is down. Check
+  `tailscale serve status` on homeserver (TCP port 80 to `127.0.0.1:8080`) and
+  that homeserver's node key has not expired: as an untagged device it expires
+  after 180 days unless expiry is turned off (README, "The LLM over
+  Tailscale", step 3).
 
 - The move-prompt benchmark runs all 60 paid provider calls and only then dies
   with `this Build session requires the Codex CLI` → `judge.py` hardcodes Codex
