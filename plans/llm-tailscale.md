@@ -372,3 +372,81 @@ DISPUTE gates #3 (in part): no objection to the raw-text rule, but its alternati
 - scope #1: **Rejected.** `plans/` is in git, and the repo is public, so N3 covers it. The invariants and gates lenses dispute it. The old test walked `plans/` for IPv4. The two narrow allowed values stay.
 - scope #2: **Applied.** Design 4: the restored Verify block is checked against G6, R2 and for key or `.env` steps before pasting. Any hit is reworded and logged in `handoff.md`.
 - Disputes: invariants' and gates' disputes of scope #1 are accepted. Scope's dispute of gates #2 is accepted. Scope's partial dispute of gates #3 is accepted (raw text only).
+
+## Review round 3
+
+Three lenses on the round 2 changes, cross-checked. No high or medium findings.
+
+### invariants
+
+#### Review round 3, lens invariants
+
+Round 2 fixes checked against the plan body and the code (`llm.py:364-372, 392-393, 522-531`; `sessions_ops.py:355-360, 648-651, 532`; `conftest.py`). All landed: R4 has the `APIStatusError` case and is called a guard; G8 covers the plain-exception and URL-in-text paths and fails today (`ValueError(str(e))` and `TimeoutError(str(e))` keep the text); `APIConnectionError(request=httpx.Request(...))` is named; step 4 says add the line, create only if absent; G7 first assert fails today; "none found" is cited. The catch-all and transport raises named in Design 1 match the real lines. No test asserts on the `detail` text (grep of `backend/tests`: only `.code` and `.status`). `httpx` is not in `requirements.txt` (it comes with `openai`), so the guard adds no dependency; `APIConnectionError(request=None)` already appears in `test_machine_readable_move_prompt.py:644`.
+
+1. **Low.** Invariant change 2 ("`deploy.sh` ... never prints `LLM_BASE_URL`") has no gate. G3's text ban lists `aws `, `GROQ`, `get-parameter`, `--force-recreate`, `recreate-pending`, `tmpfs`, `.env`, but not `LLM_BASE_URL`. A later edit that echoes it in `deploy.sh` would pass every gate, and `deploy.sh` output goes to CI output, which change 1 says never holds it.
+   - Fix: add `LLM_BASE_URL` to G3's list of 0-count strings in the script's non-comment text (0 today; the script never names it, since Compose reads it).
+
+#### Cross-check
+
+SAME AS scope #1 (a low I saw and left out): the plan's "whatever text the SDK or a proxy body carries" is wider than the fix; the `ValueError`/`KeyError` branches (`llm.py:373`, `:524`) keep their own text. Take scope's free fix: reword to "the two catch-alls and the two transport raises".
+
+SAME AS gates #1: R4's `APIStatusError` case needs a message with no sentinel (`"Error code: 502"`), else it is not a guard.
+
+DISPUTE scope #2: dropping R4's `APIStatusError` case loses the guard on the SDK's own default text. G8 case 2 uses a custom message that holds the URL. R4 with the gates #1 message covers a different input, so it is not a duplicate. Keep it, with that message.
+
+gates #2 and #3: no invariant impact; agree.
+
+### gates
+
+
+Round 2 fixes checked against the plan and the code (`llm.py`, `sessions_ops.py`, `conftest.py`, `test_single_player_ai.py`, `docker-compose.prod.yml`). All landed:
+- G5 is raw text with no YAML parser.
+- G7 opens with an assert that fails today. `llm._client` is a real `openai.OpenAI` (`llm.py:58`) and conftest has no guard.
+- G8 fails today. `llm.py:393,531` build `ValueError(str(e))`, and `llm.py:372,523` build `TimeoutError(str(e))`, so both keep the sentinel URL.
+- Design 1 names the `APIConnectionError(request=...)` construction.
+- "None found" cites the 482-test run.
+- R4 is called a guard.
+
+G7 reaches `calls == 1` once the guard exists. The stub raises `APIConnectionError` and `llm.py:364-372` turns that into `TimeoutError` at once. `sessions_ops.py:532` then falls back.
+
+No high or medium findings. Three cheap lows:
+
+1. **Low.** R4, `APIStatusError` case. The plan never says what `message` the test passes, and `APIStatusError` requires one.
+   - With a message that holds the sentinel, R4 fails today (`str(e)` keeps it) and is not a guard. It then duplicates G8 case 2.
+   - With a message that has no sentinel, it is a true guard.
+   - Fix: write `APIStatusError("Error code: 502", response=httpx.Response(502, request=req), body=None)` in R4.
+
+2. **Low.** G5, "the lines between `^services:` and the next unindented line".
+   - After the build, `docker-compose.prod.yml` has no unindented line after `services:`. Comments are dropped and the `secrets:` block is gone, so the block runs to end of file.
+   - A test that waits for a closing line would fail or loop.
+   - Fix: say "or end of file".
+
+3. **Low.** G7, how it gets the fakes. `_ai_game`, `E4_ROW` and `_db` are private helpers of `test_single_player_ai.py`, and G7 sits in `test_llm_provider.py`.
+   - Fix: say G7 imports them from `tests.test_single_player_ai`, or builds its own `FakeCursor(fake_session_row(...), last_move_row=...)` from `tests.conftest`.
+   - Note (see cross-check below): G7's later asserts (`calls == 1`, `check()` raising) are first exercised after the build. Only the opening assert shows failing-first. That is acceptable, because the opening assert is the missing behaviour.
+
+#### Cross-check
+
+4. **Low.** Added from invariants #1. Invariant change 2 ("`deploy.sh` never prints `LLM_BASE_URL`") has no gate. G3's 0-count text list lacks `LLM_BASE_URL`. Fix: add it (0 today, since `deploy.sh` never names it).
+
+SAME AS scope #2 on my #1: G8 case 2 already covers `APIStatusError` with an exact-text assert. If scope's fix is taken (drop that case from R4), my #1 is moot. Take scope's fix.
+
+No dispute with the other findings. Invariants #1 and scope #1 do not touch gate behaviour.
+
+### scope
+
+
+Round 2 fixes checked against the plan body: all landed. G8, the R4 `APIStatusError` case, `APIConnectionError(request=...)` in Design 1, README step 4 "create only if absent", G5 raw text, G7 failing-first, the "none found" line, and the restored-Verify check. Checked in code: `llm.py:372,393,523,531` are the four sites named. `frontend/src` has 0 reads of `detail` (it reads `body.error` only, `api.js:34-100`). No backend test asserts on `detail`. The only match-on-text test is `test_notation_tolerant_moves.py:244`, on the content path, which the plan leaves alone. The `detail` change is in scope: invariant change 1 needs it.
+
+1. **Low.** Design 1 (the `detail` bullet) and Decisions round 2 ("true whatever text the SDK or a proxy body carries"). The claim is wider than the fix.
+   - The `except (json.JSONDecodeError, KeyError, _BadShapeError, ValueError)` branches (`llm.py:373`, `:524`) set `last_err = e` and still reach `detail=str(e)` (`sessions_ops.py:360,651`). Their texts today are the plan's own or the model's output, so there is no URL leak now. A `ValueError` raised from inside the SDK or httpx would pass through.
+   - Fix: say "the two catch-alls and the two transport raises" and no more. Or put `type(e).__name__` in the `detail` there too. The first is free.
+
+2. **Low.** G8 case 2 and R4 `APIStatusError` case. They build the same error on the same path, and both assert 0 `sentinel`. G8 is stricter (exact text), so the R4 case adds nothing.
+   - Fix: drop the `APIStatusError` case from R4. Keep `APIConnectionError` and `APITimeoutError` there.
+   - SAME AS gates #1 (it is the same gap from the other side). Its fix, a message with no sentinel, also works, but it keeps a guard that G8 now covers. Mine is smaller.
+
+#### Cross-check
+
+- invariants #1: no scope objection. Adding `LLM_BASE_URL` to G3's 0-count list is one word in an existing assert.
+- gates #2 and #3: no scope objection. Both are one-line wording fixes.
