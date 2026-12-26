@@ -342,3 +342,91 @@ Disputes. Scope #4 against gates #4 and invariants #7: gates wins. The Invariant
 - scope 10: **Applied.** Same as gates 3.
 - scope 11: **Applied.** Same as invariants 3.
 - scope 12: **Applied.** Same as invariants 2.
+
+## Review round 2
+
+Three fresh graders on the round 1 changes, cross-checked. Findings copied as written.
+
+### invariants
+
+Round 1 fixes checked against the real files: all landed in the plan body. Rule-change "Old" quotes match `docs/project.md` (3 anchors start 1 line each; the `apps` clause is present). README, architecture, gotchas, `compose.dev.yaml`, `.env.example` and `llm.py` "apps stack" / `llm` network text is all covered by Design plus G5/G6. R4 holds if the new `llm.py` comment avoids the key name (the plan says so). `test_public_repo.py` has no `apps`, `srv` or `llm` rule.
+
+1. medium - README step 2, C7 and A4, the old `DB_PASSWORD`. Step 2 says: if the stack ran before, keep the old `DB_PASSWORD`. The old `.env` sat in `/home/apps/stacks/phonetic-chess`, and the plan says the `apps` user is gone. Nothing says where the old value comes from. If `pg` has data and the password is lost, a new `.env` password makes `migrate` fail and the stack never starts. The rule is to never re-init `pg`. The plan makes this the owner's call without saying so. Fix: add a C7 line: the admin has carried the old `.env` password into `/srv/stacks/phonetic-chess/.env`, or confirmed `pg` is new and empty. In step 2, say that if the old value is lost and `pg` is not empty, stop and ask.
+
+2. low - Design 2 / `docs/gotchas.md`. `:?` also makes `docker compose down` (and `up`) fail when the root `.env` lacks `LLM_API_KEY`. Every existing dev `.env` lacks it today, and `project.md` Commands lists `down`. The plan only edits the old `llm` gotcha entry. Fix: add one gotcha line: "`down`/`up` says `set LLM_API_KEY in .env` -> add dev's key to the root `.env`".
+
+3. low - A2 against Rule change 2. Rule change 2 says `compose.yaml` follows `~/templates/client-compose.yaml`. A2 says that if the template differs, the plan's names win. The invariant would then be false in a way no gate sees. Fix: in A2, say that a template shape that differs is a stop-and-ask, or that the PR rewords the invariant. One sentence.
+
+Cross-check with the other lenses:
+
+SAME AS scope #2 for my #1 (lost old `DB_PASSWORD`). Scope's fix is the smaller one: stop and ask if both the old `.env` and an existing `pg` are gone. Use it together with my C7 line.
+
+5. medium - from gates #1, stale "checks no key" text (`llm.py:15`, `.env.example:25`, README 198). The new rule is that the key is required and `up` refuses without it. The old text says the opposite, and no gate catches it. I agree with gates #1: add `checks\s+no\s+key`, 0 matches, to G5. This is an invariant-text gap, not just wording.
+
+6. medium - from scope #1, the README intro (line 230-231) says all setup runs after merge, while C7 needs `.env` with the key before merge. The admin gets two orders. I agree with scope #1: Design 4 must change the intro (steps 1-3 before merge, `deploy-app` after).
+
+7. low - from scope #4, C7 has no yes/no that `deploy-app` accepts external `llm-phonetic-chess`. This adds to my #3 (template shape, A2). Agree. One yes/no line covers both.
+
+SAME AS scope #5 for A4/C7 (`ls -ln` does not prove "works"). Agree: reword to "owner and mode printed, admin accepts".
+
+SAME AS gates #3 for my #4 (C1 "deploy-app's port check passes" cannot be shown by dev). Agree with gates' fix: extract "published ports are exactly `127.0.0.1:8090`".
+
+DISPUTE scope #3 (in part): keep the R6 test. It is the only check on the secrets invariant for the 401 path. Stating that `httpx` comes only through `openai` is the right fix. The plan already says to stop and ask if requirements change.
+
+DISPUTE gates #2 (in part): agree with the extra asserts (1 request, 1 `add_attempt`, `finish()` in the fake). The "vacuous sentinel" point is fair, but it is the only gate on this invariant. Say so in the plan; do not drop it.
+
+SAME AS gates #4: no extra work from my side. The G5/G6 coupling to `docs/project.md` should be written down, because it is what makes G7 enforce the rule change.
+
+4. low - C1. "Piped into an extractor" names no tool, and the host has no Python or Node. An ad hoc `docker run ... python -c` over `config` output with scratch values is safe, but it is unstated. A wrong extractor could print the whole config. Fix: name the extractor (for example `grep -c` / `grep -o` on the JSON for the named facts) so the output is counts and facts only.
+
+
+### gates
+
+Round 1 fixes checked against the real files and all landed. Regexes G1, G2, G5, G6 and the G7 anchors were run by hand against compose.yaml, README (including the wraps at 195-196 and 270-271), docs/project.md lines 58, 99, 158, 168, 169, docs/architecture.md, docs/gotchas.md line 53, compose.dev.yaml and llm.py. Each fails today for missing behavior, and none matches the planned new text. R1-R5 pass today. R6: installed openai 1.109.1 found in a Docker snapshot under /home/dev/.local/share/docker (`auth_headers` returns `Authorization: Bearer <key>`). The httpx source was not read; it was not located.
+
+1. medium - G5 (and G4), stale "checks no key" text. Three lines say the opposite of the new rule: `llm.py:15` ("The server checks no key"), `.env.example:25` ("The shared LLM checks no key") and README 198 ("the shared LLM checks no key, so leave it unset"). No gate matches them. G4 skips comment lines, and G5 and G6 only ban `apps` and `llm` network text. The build could leave README telling admins to leave the key unset while `:?` makes `up` refuse. Fix: add to G5 the case-insensitive pattern `checks\s+no\s+key`, 0 matches over the 9 files. It matches today in exactly those 3 files.
+
+2. low - R6, no numbers. The plan asserts only "header carried" and "sentinel absent". `llm.py:346-354` raises on the first 401, so the test should assert: exactly 1 request seen by the transport; exactly 1 `add_attempt` call, with outcome `transport` and `status_code == 401`. The `log` fake also needs `finish()`, which `llm.py:353` calls inside the except block. Without it an `AttributeError` replaces the `TimeoutError`. The sentinel check is vacuous by design, since the test picks the body. The plan should say it guards only against the SDK echoing the key.
+
+3. low - C1, "deploy-app's port check passes". `dev` cannot run or read `deploy-app`, so this cannot be shown. Fix: replace it with an extracted fact, "published ports of the merged `compose.yaml` config: exactly `127.0.0.1:8090`".
+
+Cross-check with the other lenses (httpx 0.29.0 with `httpx.MockTransport(handler)` is confirmed installed by the coordinator, so R6's transport is valid):
+
+5. SAME AS invariants #4 (C1 extractor unnamed; merges with my #3: name the extractor and print only counts and the published-ports list).
+6. DISPUTE scope #3: `httpx` is a hard requirement of `openai` (installed together, 0.29.0), and the plan already says it comes through `openai` and says to stop and ask if a requirements change is needed. No change needed. Dropping `httpx` for a fake client would lose the only check of the real `Authorization` header, so R6 keeps it.
+7. SAME AS scope #1 and invariants #2 (neither is a gate gap): README line 230-231 ordering and the missing `down`/`up` gotcha line are not covered by any gate. Both are doc edits; I agree they are real, but a gate on them is not warranted (docs are checked by review).
+8. SAME AS invariants #1 and scope #2 (old `DB_PASSWORD`): not a gate issue. No gate can cover it; the C7 line they ask for is the right fix.
+9. Not mine to judge: invariants #3, scope #4 and #5 concern C7 and A2 wording, not gates.
+
+4. low - G7 and the Order of work. G7 passes if the strings are present on the anchor line. Stale old clauses are caught only by the G5 and G6 patterns, and I checked that all 3 old clauses are matched (rule 1 by G6 pattern 1, rule 2 by G5 `apps\s+stack`, rule 3 by G5 `` `apps` ``). That coupling is not written down. Fix: one sentence in G7 saying the old-text half is G5 and G6 on `docs/project.md`, so nobody trims `docs/project.md` out of G5 or G6.
+
+
+### scope
+
+1. medium - Design 4 README One-time setup versus C7. README line 230-231 today says to run all setup steps only after the PR is merged. C7 needs `/srv/stacks/phonetic-chess/.env` holding a non-empty `LLM_API_KEY` before merge. The plan rewrites the steps but never changes that intro, so the README and C7 give the admin opposite orders. Fix: add to Design 4 that the intro changes: steps 1-3 (clone, `.env`, data folder) run before merge; step 4 (`deploy-app`) and later run after merge.
+
+2. low - Design 4 step 2. The old `DB_PASSWORD` lived in the `apps` user's `/home/apps/stacks/phonetic-chess/.env`. The plan says "keep the old `DB_PASSWORD`" but the `apps` user is gone, so that file may be gone too. Fix: add "if the old `.env` and an existing `pg` are both gone, stop and ask the owner" to step 2 (an existing `pg` with an unknown password cannot be used).
+
+3. low - R6. It imports `httpx` directly, which is only a transitive dependency of `openai` and is not in `requirements.txt` ("Dependencies: Nothing else"). It also passes today, so it tests code this plan does not change. Fix: keep it, but state in the plan that `httpx` comes only through `openai`, or build the 401 with the fake client the other tests use and drop `httpx`.
+
+4. low - C7. It does not ask the admin to confirm that `deploy-app` and the server template accept the new compose shape (external `llm-phonetic-chess`, A2 says the template is still the old `llm` shape). `deploy-app` refuses some compose shapes (port check). An early merge could still fail the deploy. Fix: add one yes/no to C7: "`deploy-app` accepts a compose file with external `llm-phonetic-chess`".
+
+5. low - C7 third bullet. `sudo ls -ln` shows owners, not whether rootful postgres can use the folder, so it cannot prove "works" (A4). Fix: reword to "owner and mode printed and the admin accepts them", or drop the claim "works".
+
+Cross-check with the other lenses:
+
+6. medium - Stale "checks no key" text (from gates #1, which I missed). `llm.py:15`, `.env.example:25` and README 198 say the server checks no key, the opposite of the new rule. Design edits those places, but no gate matches them, so the build can leave the text in place. Fix: as gates #1, add `checks\s+no\s+key` (case-insensitive, 0 matches) to G5's existing file list. One pattern, no new file.
+
+SAME AS invariants #1 for my #2 (old `DB_PASSWORD` source lost). Invariants adds a C7 line (admin carried the old password over, or `pg` is new and empty). Agree; it replaces my #5's wording too, since both concern the `pg` check.
+
+SAME AS invariants #3 for A2 (template shape differs): agree, and it also covers my #4. One sentence in A2: a template shape that differs is a stop-and-ask.
+
+SAME AS gates #3 in spirit for C1: `dev` cannot run `deploy-app`, so "deploy-app's port check passes" cannot be shown. Fix: print the published ports of the merged config, exactly `127.0.0.1:8090`.
+
+DISPUTE gates #2 (in part): the extra R6 asserts (1 request, 1 `add_attempt`, `finish()` on the fake) are fine as build notes, but R6 passes today, so it should not grow into a gate. Keep it a regression check.
+
+DISPUTE gates #4: not needed. G5 and G6 already list `docs/project.md`, and the plan's own text says so. A sentence adds nothing.
+
+Not scope: invariants #2 (gotchas line for `down` needing the key) is small and I agree; invariants #4 (name the C1 extractor) is a gates matter, and I agree with its fix.
+
+Checked, no finding: README commands use full paths (`install -m 600 <src> <dst>` needs no `cd` into the mode-700 folder); `sudoedit` after `install` works on a root-owned file; `sudo docker compose -f ... ps -a` prints no secrets and reads the `.env` as root; no change to the Models or Skills tables, `AGENTS.md` or anything outside this repo; the rest of C7 asks only for things dev cannot see (rootful network, key file, `.env` count).
