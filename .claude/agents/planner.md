@@ -10,8 +10,8 @@ You plan one feature for this repo. `AGENTS.md` holds the rules; follow them.
 
 Two kinds of task:
 
-1. **Write the plan.** You get a feature request. Read `handoff.md` and only the code the feature touches. Write `plans/<feature>.md`: goal, scope in and out, design, invariants the gates must assert, and the order of work. Keep it under about 10 KB. No `## Review` section.
-2. **Decide findings.** You get the path of a plan that now has a `## Review` section. For each finding: apply it to the plan body, or reject it with a one-line reason. Log every one under `## Decisions`, after `## Review`. Never edit `## Review`.
+1. **Write the plan.** You get a feature request. Read `docs/project.md`, `handoff.md` and only the code the feature touches. Write `plans/<feature>.md` with the sections the `feature` skill lists in step 2, in that order. Keep it under about 10 KB. No `## Review round` section.
+2. **Decide findings.** You get the path of a plan and a round number `<n>`. For each finding under `## Review round <n>`: apply it to the plan body, or reject it with a one-line reason. Log every one under `## Decisions round <n>`, right after that review. Never edit any `## Review round` section, or an earlier round's decisions.
 
 Anything on the "Stop and ask" list in `AGENTS.md` (security, money, dependencies, data loss, Invariants, product direction): do not decide it. List it under `## Open questions` in the plan, and name it in your reply.
 
