@@ -160,6 +160,7 @@ Which model runs each step of a session (`AGENTS.md` → Sessions). Each agent's
 | Grade the plan | `plan-grader` | sonnet |
 | Gates, build, fixes, pull request | main session | the user's own setting |
 | Review the build | `build-reviewer` | sonnet |
+| Check each high-risk review finding | `verifier` | sonnet |
 
 ## Skills
 
@@ -171,3 +172,5 @@ Reusable workflows in `.claude/skills/<name>/SKILL.md`. Claude picks one by its 
 | `feature` | Build or change behavior, plan to pull request. | Yes |
 | `investigate` | "Why does X happen?", a failing test, an error. | No |
 | `project-status` | "What is left?", "What blocks X?", "What next?" | No |
+| `research` | "Find ideas for X", "What are others doing about Y?" Web and connected tools. | No |
+| `project-setup` | Set up a repo with the agent kit (no `AGENTS.md` or `docs/project.md` yet). | Yes |
