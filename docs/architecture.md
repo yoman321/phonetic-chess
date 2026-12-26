@@ -520,9 +520,9 @@ requires a rebuild rather than a restart.
 The stack runs on homeserver as a client stack, run by root through
 `sudo deploy-app` from `/srv/stacks/phonetic-chess` (root-owned, mode 700;
 `compose.yaml`, from the server's client template). Only the frontend publishes
-a port, on `127.0.0.1:8090`; people reach it through an SSH tunnel. Database data lives under
-`/data/clients/phonetic-chess/pg`, which the server backs up nightly (the db
-carries the `backup.postgres` labels).
+a port, on `127.0.0.1:8090`; people reach it through an SSH tunnel.
+Database data lives under `/data/clients/phonetic-chess/pg`, which the server
+backs up nightly (the db carries the `backup.postgres` labels).
 
 Deploys are pulled: homeserver's `deploy-watch` checks `main` once a minute and,
 when every CI check on a new commit is green, runs `deploy-app phonetic-chess <sha>`,

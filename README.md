@@ -262,10 +262,10 @@ repo):
    sudo chmod 600 /srv/stacks/phonetic-chess/.env
    ```
 
-   Add the line `LLM_API_KEY=<this app's key>` (an `.env.example` from before
-   this change has no such line). On a fresh install, set a new
-   `DB_PASSWORD` (`openssl rand -hex 24`). If a stack ever ran under the old
-   service user, its database needs that stack's old `DB_PASSWORD`, unchanged:
+   Set `LLM_API_KEY=<this app's key>` (add the line if an older `.env` has
+   none). On a fresh install, set a new `DB_PASSWORD` (`openssl rand -hex 24`).
+   If a stack ever ran under the old service user, its database needs that
+   stack's old `DB_PASSWORD`, unchanged:
    Postgres set it when the data folder was made and ignores later changes.
    Copy it from the old stack folder's `.env` if that still exists. If the data
    folder holds data and the old password is lost, stop and ask the owner.
