@@ -22,9 +22,11 @@ On 2026-12-25 the shared LLM did not check keys yet (a keyless POST of `{}` gave
 
 Verify passed in Docker (backend 474 passed, 11 allowed skips; frontend test, lint, build).
 
+Build review: round 1 (`plans/per-app-llm-network.impl-review.md`, 2 mediums and 5 lows, all fixed or rejected with reason) and round 2 (`plans/per-app-llm-network.impl-review.r2.md`, 2 lows, fixed). The loop stopped: round 2 had no medium or high.
+
 ## In progress
 
-Build review round 1, three reviewers (lenses security, gates-plan, rules), each writing `plans/per-app-llm-network.impl-review-<lens>.md`. Checks C1-C3 (compose config facts, missing key fails, does the LLM check keys) and the C4 dev run are not done yet.
+Checks C1-C3 (compose config facts with scratch values, missing key stops `up`, does the LLM check keys) and the C4 dev run (one Qwen AI move, `outcome = 'ok'`) are not done: the session's permission check stopped both commands, and they wait for the user's OK. The dev run uses its own project name (`pc-netkey-dev`), a scratch root `.env` in this worktree with a random `DB_PASSWORD` and a throwaway key, and `down -v` on that project only afterwards. Not pushed; no pull request yet.
 
 ## For the user (agents cannot do these)
 
@@ -40,4 +42,4 @@ Before merging: the C7 list in the plan and the pull request (the admin account 
 
 ## Next step
 
-Finish build review, C1-C4, then push and open the pull request.
+Run C1-C4 (with the user's OK), re-run Verify on the last commit, then push and open the pull request with the C7 list.
