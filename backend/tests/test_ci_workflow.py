@@ -1,6 +1,4 @@
-"""G1, plans/ci-cd.md, moved to G5 of plans/homeserver-qwen.md: the workflow
-tests every change. It deploys nothing: homeserver's deploy-watch pulls `main`
-once this is green.
+"""G1, plans/ci-cd.md: the workflow tests every change and deploys safely.
 
 No YAML library is installed, so the plan fixes the file's layout (two-space
 indent, flow lists, jobs at two spaces under `jobs:`) and this reads it as
@@ -13,6 +11,10 @@ import pytest
 from tests.stub_bin import REPO_ROOT
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+DEPLOY_IF = ("if: github.event_name == 'push' && github.ref == 'refs/heads/main'"
+             " && vars.DEPLOY_ENABLED == 'true'")
+
 
 @pytest.fixture
 def text():
@@ -40,9 +42,9 @@ def _stripped(lines):
     return [ln.strip() for ln in lines]
 
 
-def test_one_job_test(text):
+def test_two_jobs_test_then_deploy(text):
     _header, jobs = _split(text)
-    assert list(jobs) == ["test"]
+    assert list(jobs) == ["test", "deploy"]
 
 
 def test_runs_on_pull_requests_and_pushes_to_main_only(text):
@@ -59,19 +61,25 @@ def test_top_level_permissions_read_only(text):
     assert "permissions:\n  contents: read" in joined
 
 
-@pytest.mark.parametrize("needle", [
-    "id-token", "${{", "DEPLOY_ENABLED", "ci-deploy",
-    "printenv", "compose config", "compose logs",
-])
-def test_no_deploy_no_credentials_no_printing(text, needle):
-    # Comment lines may explain; they never run.
-    lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
-    assert sum(ln.count(needle) for ln in lines) == 0
+def test_only_deploy_can_ask_for_an_oidc_token(text):
+    _header, jobs = _split(text)
+    assert text.count("id-token: write") == 1
+    assert "id-token: write" in _stripped(jobs["deploy"])
+
+
+def test_deploy_waits_for_tests_and_is_off_until_enabled(text):
+    _header, jobs = _split(text)
+    deploy = _stripped(jobs["deploy"])
+    assert "needs: test" in deploy
+    assert DEPLOY_IF in deploy
+    assert "group: deploy-production" in deploy
+    assert "cancel-in-progress: false" in deploy
+    assert text.count("environment:") == 0
 
 
 def test_every_action_is_pinned_to_a_full_sha(text):
     uses = [ln for ln in text.splitlines() if "uses:" in ln]
-    assert len(uses) == 3
+    assert len(uses) == 4
     for ln in uses:
         assert re.search(r"uses: [\w./-]+@[0-9a-f]{40}(\s|$)", ln), ln
 
@@ -84,10 +92,12 @@ def test_no_keys_no_tracing_no_test_filter(text, needle):
     assert text.count(needle) == 0
 
 
-def test_no_expressions_at_all(text):
-    # Script injection: `${{ }}` inside `run:` is pasted into the shell. With
-    # the deploy job gone, nothing needs one.
-    assert [ln for ln in text.splitlines() if "${{" in ln] == []
+def test_expressions_only_map_repo_variables_into_env(text):
+    # Script injection: `${{ }}` inside `run:` is pasted into the shell.
+    exprs = [ln for ln in text.splitlines() if "${{" in ln]
+    assert exprs, "deploy settings must come from repository variables"
+    for ln in exprs:
+        assert re.match(r"^\s+[A-Z0-9_]+: \$\{\{ vars\.[A-Z0-9_]+ \}\}$", ln), ln
 
 
 @pytest.mark.parametrize("needle", [

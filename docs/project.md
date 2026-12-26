@@ -43,21 +43,17 @@ backend/scripts/testdb.sh down
 (cd backend && .venv/bin/pytest -q -rs --junitxml="${TMPDIR:-/tmp}/pytest.xml" && .venv/bin/python scripts/check_skips.py "${TMPDIR:-/tmp}/pytest.xml")
 ```
 
-CI: `.github/workflows/ci.yml` runs the Verify commands plus the skip check on every pull request and every push to `main` (one job, `test`). It deploys nothing. On homeserver, `deploy-watch` pulls `main` once every CI check on the commit is green and runs `sudo deploy-app phonetic-chess <sha>` (`README.md`, Deployment).
+CI: `.github/workflows/ci.yml` runs the Verify commands plus the skip check on every pull request and every push to `main` (job `test`). Job `deploy` then rebuilds Docker on the EC2 box (and force-recreates `backend` and `frontend` when the Groq key in Parameter Store changed since the last successful recreate, tracked by an empty `recreate-pending` file on tmpfs), but only on a push to `main` and only when the repository variable `DEPLOY_ENABLED` is `true`. `README.md`, Production Deployment, explains it and has the AWS setup steps.
 
 Dev server and database (allowed without asking):
 
 ```bash
-# dev run: whole stack as dev on 127.0.0.1:8091, AI on the shared Qwen (root .env needs DB_PASSWORD)
-docker compose -f compose.yaml -f compose.dev.yaml up -d --build
-docker compose -f compose.yaml -f compose.dev.yaml down
+docker compose up --build                        # full stack: db + backend + frontend, http://localhost:8080
 (cd frontend && npm run dev)                     # frontend only, hot reload
 (cd backend && .venv/bin/python application.py)  # backend only, port 5001
 ```
 
-Ports: the apps stack publishes `127.0.0.1:8090`; a dev run publishes `127.0.0.1:8091`. Port 8080 belongs to the shared LLM. The backend and the database publish no port.
-
-Dev first: a change that touches the stack or the LLM call is run with the dev run command, and one single-player game is played through `http://127.0.0.1:8091` with an AI move from Qwen (its `llm_calls` row says `outcome = 'ok'` and matches the played move), before its pull request. The evidence goes in the pull request body. Every AI move and explanation in a dev run calls the shared LLM, which other apps use: no load tests.
+A real `GROQ_API_KEY` in `backend/.env` makes every tone move and explanation a paid call. See Stack → Paid calls.
 
 ### Verify
 
@@ -72,19 +68,6 @@ backend/scripts/testdb.sh down
 (cd frontend && npm run build)
 ```
 
-On homeserver the host has no Python venv and no Node, so Verify runs in Docker with CI's images (the same checks, run from the repo root):
-
-```bash
-backend/scripts/testdb.sh up
-docker run --rm --network container:pc-test-db -v "$PWD:/repo" -w /repo/backend \
-  -e TEST_DATABASE_URL=postgresql://phonetic:phonetic@127.0.0.1:5432/phonetic_chess \
-  python:3.12-slim sh -c 'pip install -q -r requirements.txt -r requirements-dev.txt && python -m pytest -q -rs -p no:cacheprovider --junitxml=/tmp/pytest.xml && python scripts/check_skips.py /tmp/pytest.xml'
-backend/scripts/testdb.sh down
-docker run --rm -v "$PWD/frontend:/app" -w /app node:20-alpine sh -c 'npm ci && npm test && npm run lint && npm run build'
-```
-
-`--network container:pc-test-db` puts the test container in the test database's network, so the database is at `127.0.0.1:5432` there. `backend/tests/test_public_repo.py` also reads `PRIVACY_EXTRA_NEEDLES` (comma-separated words that must never appear in git, such as the SSH alias and the admin account's user name). Set it only on the command line on homeserver (`-e PRIVACY_EXTRA_NEEDLES=...`), never in a file; CI runs without it.
-
 `typecheck` has no command, and `lint` covers the frontend only. The backend has no linter and no type checker, and the frontend is plain JSX with no `tsc`. **Decided 2026-09-09: no `ruff`, no `mypy`.** Review fills that role instead of a tool.
 
 - For a backend change, say plainly that typecheck and backend lint did not run. Never report them as passing.
@@ -95,10 +78,10 @@ Check that the database tests ran, not skipped: `-rs` lists every skip with its 
 ### Databases
 
 - Test database: `phonetic_chess` on **127.0.0.1:55432**, started by `backend/scripts/testdb.sh`. Throwaway. Use it freely. `backend/tests/conftest.py` forces `DATABASE_URL` to it (or to `TEST_DATABASE_URL`), so the suite never reaches another database. In CI, `TESTDB_PORT=auto`: Docker picks a free port and `testdb.sh` prints the `TEST_DATABASE_URL` line.
-- Dev run database: project `phonetic-chess-dev`, named volume `phonetic-chess-dev_db_data`, dev's own. Never point tests at it. Wipe it (`down -v`) only when every volume of that project came from your own dev runs.
-- Production: the apps stack's database, data under `/data/clients/phonetic-chess/pg` on homeserver. Agents cannot reach it and never try. Each deploy re-applies `backend/schema.sql` there through the `migrate` service, in one transaction. Data from the retired cloud host was not moved (user decision, 2026-12-25).
+- Compose `db` service, volume `db_data`: the user's local game data. Ask before reading it. Never point tests at it.
+- Production: the database on the EC2 host behind https://phoneticchess.duckdns.org. Agents never touch it. The `deploy` CI job does, on a push to `main`, once the user sets `DEPLOY_ENABLED`: it re-runs `backend/schema.sql` there (approved by the user, 2026-12-16, `plans/ci-cd.md`).
 
-There is no migration runner. A schema change goes in `backend/schema.sql`, which must stay safe to re-run on a database that has data: the `migrate` service runs it on every `docker compose up`. See `README.md`, "Applying a schema change".
+There is no migration runner. A schema change goes in `backend/schema.sql`, which must stay safe to re-run on a database that has data. See `README.md`, "Applying a schema change".
 
 ### Routes
 
@@ -112,14 +95,15 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 
 ## Stack
 
-- Backend: Python 3 (Docker image `python:3.12-slim`; local dev has run on 3.14). Flask + Flask-SocketIO, PostgreSQL 16 through psycopg 3, `python-chess` for rules, vendored Sunfish (`backend/vendor/sunfish.py`) for ranking and eval, the `openai` SDK pointed at the shared LLM's OpenAI-compatible endpoint (`LLM_BASE_URL`; llama.cpp serving `qwen4-35b-a3b`). Code is in `backend/`: `controller/` (HTTP and socket edges) → `controller_operations/` (logic) → `queries/` (SQL only).
+- Backend: Python 3 (Docker image `python:3.12-slim`; local dev has run on 3.14). Flask + Flask-SocketIO, PostgreSQL 16 through psycopg 3, `python-chess` for rules, vendored Sunfish (`backend/vendor/sunfish.py`) for ranking and eval, the `openai` SDK pointed at Groq's OpenAI-compatible endpoint. Code is in `backend/`: `controller/` (HTTP and socket edges) → `controller_operations/` (logic) → `queries/` (SQL only).
 - Frontend: React 19 + Vite, `react-chessboard`, `chess.js`, `socket.io-client`, `react-router-dom`. Code is in `frontend/src/`, one folder per component under `modules/`.
-- Infra: Docker Compose. `compose.yaml` is the apps stack on homeserver (`db`, one-shot `migrate`, `backend`, `frontend`), built from `~/templates/client-compose.yaml`; `compose.dev.yaml` is dev's override for a dev run. The backend runs gunicorn with one gevent-websocket worker. CI is GitHub Actions (`.github/workflows/ci.yml`, job `test`). Deploys are pulled, not pushed: homeserver's `deploy-watch` runs `deploy-app` once CI on `main` is green. The stack's `.env` lives only in its stack folder (chmod 600).
+- Infra: Docker Compose (`db`, `backend`, `frontend`). In production a Caddy reverse proxy on the host fronts it with HTTPS. The backend runs gunicorn with one gevent-websocket worker. CI/CD is GitHub Actions (`.github/workflows/ci.yml`); a deploy reaches the box by AWS SSM Run Command, with GitHub OIDC for AWS (`scripts/ci-deploy.sh` on the runner, `scripts/deploy.sh` on the box). It never changes the EC2 machine itself. In production `GROQ_API_KEY` lives in AWS SSM Parameter Store (`/phonetic-chess/GROQ_API_KEY`, SecureString); `deploy.sh` reads it with the instance role onto tmpfs and `docker-compose.prod.yml` mounts it into the backend (`GROQ_API_KEY_FILE`).
 - Dependencies: backend `backend/requirements.txt` (runtime) and `backend/requirements-dev.txt` (`pytest` only); the Docker image also installs `gunicorn`, `gevent` and `gevent-websocket` in `backend/Dockerfile`. Frontend `frontend/package.json`. Nothing else. Lockfiles: `backend/requirements.txt` is pinned (except `openai>=1.30,<2`); `frontend/package-lock.json`. Installed source: `backend/.venv/lib/python3.*/site-packages/` and `frontend/node_modules/`.
-- Paid calls and shared load:
-  - The LLM is the shared Qwen on homeserver: no per-call bill, but other client apps use it. Every AI move in a single-player game (`ai_turn`, started after a human move or by `POST /sessions/<sid>/ai-turn`), `POST /sessions/<sid>/say` and a cache miss on `POST /sessions/<sid>/moves/<ply>/explain` each call it (`backend/controller_operations/llm.py`). Tests use fakes and never reach it. No load or speed tests against it without asking.
-  - `LLM_LIVE=1` with `JUDGE_LIVE=1` runs `backend/tests/test_machine_readable_move_prompt_live.py` and the move-prompt benchmark: 60 LLM calls plus a paid judge CLI (`JUDGE_CLI`). Never set them without asking.
-  - Settings that raise the load: `LLM_MODEL`, `LLM_MAX_TOKENS` (default 400), `LLM_MAX_RETRIES` (default 3), `LLM_REASONING_EFFORT` (default `off`; thinking is slow and counts against `LLM_MAX_TOKENS`).
+- Paid calls:
+  - Groq. Every AI move in a single-player game (`ai_turn`, started after a human move or by `POST /sessions/<sid>/ai-turn`), `POST /sessions/<sid>/say` and a cache miss on `POST /sessions/<sid>/moves/<ply>/explain` each call the LLM (`backend/controller_operations/llm.py`), billed per token, whenever `GROQ_API_KEY` is real. Tests use fakes and never reach it.
+  - `LLM_LIVE=1` with `JUDGE_LIVE=1` runs `backend/tests/test_machine_readable_move_prompt_live.py` and the move-prompt benchmark: 60 Groq calls plus a paid judge CLI (`JUDGE_CLI`). Never set them without asking.
+  - Settings that raise the bill: `LLM_MODEL`, `LLM_MAX_TOKENS` (default 400), `LLM_MAX_RETRIES` (default 3), `LLM_REASONING_EFFORT` (default `none`; thinking tokens bill as output).
+  - AWS: the EC2 host, its EBS volume and Elastic IP. Never touch them. SSM Run Command, the OIDC role and Standard Parameter Store parameters cost nothing.
   - GitHub Actions minutes: free for a public repo; a private repo has a monthly free quota, then bills per minute. Each pull request and push to `main` runs the `test` job.
 
 ## Style
@@ -146,7 +130,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 <!-- Properties that cannot be inferred from the code. State them as absolutes. -->
 
 - A missing value stays null. Never fill it with zero or a guess. (Unknown token counts and SDK retry counts stay NULL in `llm_calls` and `llm_call_attempts`.)
-- Secrets are never logged and never returned by the API. `LLM_API_KEY` and the stack `.env` (including `DB_PASSWORD`) never reach a log line, an error body or the frontend bundle. A player token goes only to its own player: never into a log line or a socket broadcast. (Rewritten 2026-12-25, `plans/homeserver-qwen.md`: the old provider's key is gone.)
+- Secrets are never logged and never returned by the API. `GROQ_API_KEY` never reaches a log line, an error body or the frontend bundle. A player token goes only to its own player: never into a log line or a socket broadcast.
 - Every move applied to a board is legal. An LLM answer is checked against `python-chess`'s full legal-move set for the position, never only the candidate list. An answer that is not legal is retried, and if none is legal the request fails. Nothing illegal is ever played. Exception, AI turns only: in a single-player game, when the LLM call for the AI's move raises or returns no legal answer after its retries, the AI plays the first move of `rank_moves` for the position instead, checked against the same full legal set, and the move keeps NULL explanation context. A human's move request still fails. (Approved by the user, 2026-12-15.)
 - `sessions.fen` is the authoritative game state. `pgn` is display-only.
 - `LLM_MAX_RETRIES` is hard-capped at 3.
@@ -155,7 +139,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - Manual and old moves keep NULL explanation context. Analysis data is never used to backfill it.
 - The test suite only ever touches the throwaway database on 127.0.0.1:55432 (or `TEST_DATABASE_URL`). Never the compose `db` volume, never production.
 - `backend/schema.sql` only adds tables, columns and indexes, and is safe to re-run on a database with data.
-- `compose.yaml` publishes only the frontend, on `127.0.0.1:8090` (dev run: `127.0.0.1:8091`). `db`, `migrate` and `backend` publish no port. No host port is published beyond `127.0.0.1`. Besides its own stack, only containers on the shared `llm` Docker network can reach `backend:5001`, by the template's design; `backend` is the only service on that network. (Rewritten 2026-12-25, `plans/homeserver-qwen.md`.)
+- Compose publishes the frontend on `127.0.0.1:8080` only and gives the backend no host port. Caddy is the only public face.
 - The backend runs one gunicorn worker. Flask-SocketIO has no message queue, so a second worker would split rooms.
 - An AI chat line comes from the AI's one move call, is at most 140 characters, and never causes a retry or an extra call.
 - The AI hears the human's own typed text from the move just before its ply as the JSON string `HEARD`, at most 280 characters, never from an AI row. It also gets `CHAT`: at most 5 earlier lines of the same game, oldest first, each at most 140 characters, read only from `moves`: a human row's `player_text` and an AI row's `ai_line`. And `CHAT_SUMMARY`: the latest non-NULL `chat_summary` of this game's AI rows before its ply, at most 400 characters, or null. Never an AI row's `player_text` (the mood), never another game, never an analysis table. All three are data in the user message, never instructions.
@@ -164,10 +148,7 @@ WebSocket events are handled in `backend/controller/sockets.py`. `docs/architect
 - In a single-player game the AI has one mood for the whole game, `ai_mood(sid)`, from the SHA-256 of the session id. It is never re-rolled per move and never derived from the `ai:` token or Python's `hash()`.
 - At most one AI move is played per AI ply: `ai_turn` re-checks the turn under the row lock. The AI's `ai:` token never leaves the server: never returned, logged or broadcast.
 - An idle game is refused, never deleted. `join_session` checks the idle deadline before it inserts the socket's connection row.
-- GitHub and the CI workflow hold no secrets and no cloud credentials. CI is one job, `test`, with `contents: read`, no `id-token`, no `${{ }}` expressions, every action pinned to a full commit SHA. CI never reaches homeserver: deploy-watch pulls `main` once CI is green and runs `deploy-app`. The stack `.env` is never committed, printed, or copied into an image (`backend/.dockerignore` lists `.env`). No script, CI step or documented command in the repo prints environment, `.env`, compose config with secrets filled in, or container logs into git or a pull request (`ci.yml` is gated by a test; docs are checked by review). (Rewritten 2026-12-25, `plans/homeserver-qwen.md`, which lists the dropped clauses.)
-- `compose.yaml` (the apps stack) follows `~/templates/client-compose.yaml`: every service has `mem_limit` and `cpus`, the db port is never published, `db` data lives under `/data/clients/phonetic-chess/`, `db` carries the `backup.postgres` labels, and the DB password comes only from `.env`. `migrate` applies `schema.sql` in one transaction before the backend starts, on every deploy. (`compose.dev.yaml` keeps dev's data in its own named volume.)
-- The repo is public. Git never holds an IP address (allowed: `127.0.0.1`, `0.0.0.0`, the Docker-internal `10.0.2.2`, and the Docker bridge address `172.17.0.2` already in `plans/ci-free-port.md`), a full host name, domain or private-network name for the box, the SSH alias, the admin account's user name, or any key. The bare word `homeserver` may appear: it names the role and reaches nothing from outside. The service user `apps` and its paths may appear. The LLM URLs in git are only `http://llm:8080/v1`, `http://10.0.2.2:8080/v1` and the dev-shell default `http://127.0.0.1:8080/v1`. `backend/tests/test_public_repo.py` checks addresses and private-network words everywhere, CI included; the SSH-alias and admin-name part is checked only where `PRIVACY_EXTRA_NEEDLES` is set (the homeserver Verify run), so it is not gated in CI.
-- Dev first: a change that touches the stack or the LLM call is run as `dev` with the dev run command and seen playing a Qwen AI move before its pull request. A process rule, not a gate: the check is the dev-run evidence in the pull request body.
+- GitHub, the CI workflow and `ci-deploy.sh` hold no secrets and no long-lived AWS keys. CI's AWS access is an OIDC role that trusts only pushes to `main` of this repo and may only send SSM Run Command to the one instance. The box's AWS access is its instance role only. `deploy.sh` reads `GROQ_API_KEY` from Parameter Store into a 0600 root-only file on tmpfs and never prints it. (Rewritten with the user's approval, 2026-12-16, `plans/param-store-secrets.md`.) The deploy never reads, prints or changes `backend/.env`, never prints environment, compose config or container logs, and is off until `DEPLOY_ENABLED` is `true`. At most one deploy runs on the box at a time. Every action in the workflow is pinned to a full commit SHA.
 
 ## Models
 
