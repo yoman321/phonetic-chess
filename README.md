@@ -100,20 +100,22 @@ on dev's own port, against the shared Qwen, before its pull request. It reaches
 Deployment).
 
 Requires Docker (dev's rootless Docker on homeserver) and a root `.env` with
-`DB_PASSWORD` (copy `.env.example`; it is gitignored).
+`DB_PASSWORD` and `LLM_API_KEY` (copy `.env.example`; it is gitignored).
+`LLM_API_KEY` is dev's own key for the shared LLM, from the admin account: never
+the deployed stack's key. Until both are set, `up` refuses to start.
 
 ```bash
-cp .env.example .env    # then set DB_PASSWORD (openssl rand -hex 24)
+cp .env.example .env    # then set DB_PASSWORD (openssl rand -hex 24) and LLM_API_KEY (dev's own)
 docker compose -f compose.yaml -f compose.dev.yaml up -d --build   # → http://127.0.0.1:8091
 docker compose -f compose.yaml -f compose.dev.yaml down
 ```
 
 `compose.dev.yaml` changes four things for dev: its own port (`127.0.0.1:8091`;
-the apps stack holds 8090), a named volume instead of `/data/clients` (dev cannot
-write there), the LLM at `http://10.0.2.2:8080/v1` (the host as seen from a
-rootless container), and no external `llm` network (dev's Docker has none).
-Never rename it `compose.override.yaml`: Compose loads that file on its own, and
-the apps stack would pick it up.
+the deployed stack holds 8090), a named volume instead of `/data/clients` (dev
+cannot write there), the LLM at `http://10.0.2.2:8080/v1` (the host as seen from
+a rootless container), and no external `llm-phonetic-chess` network (dev's
+Docker has none). Never rename it `compose.override.yaml`: Compose loads that
+file on its own, and the deployed stack would pick it up.
 
 Then play a short single-player game through `http://127.0.0.1:8091` and check
 that the AI's move came from the LLM: its `llm_calls` row has `outcome = 'ok'`,
@@ -136,8 +138,8 @@ reading `backend/.env`; its default `LLM_BASE_URL` is the shared LLM at
 
 There is no migration runner. The `migrate` service applies `backend/schema.sql`
 on every `docker compose up`, in one transaction (`psql -1`), before the backend
-starts. So a deploy carries a schema change to the apps database, and a dev run
-to dev's.
+starts. So a deploy carries a schema change to the deployed stack's database,
+and a dev run to dev's.
 
 `schema.sql` is safe to re-run and keeps existing data. Tables, columns and
 indexes are only ever added. Constraints, functions, triggers and the `llm_call_metrics` view
@@ -192,11 +194,13 @@ recreate the backend.
 
 - `DB_PASSWORD` (required) — the Postgres password. URL-safe (hex), since it goes
   into `DATABASE_URL`.
-- `LLM_BASE_URL` — set by the compose files: `http://llm:8080/v1` in the apps
+- `LLM_API_KEY` (required) — this app's key for the shared LLM, which checks a
+  key per app. `docker compose up` refuses to start without it. The deployed
+  stack uses the app's own key; a dev run uses dev's own key. Outside Docker an
+  unset key becomes a placeholder, only so the SDK starts.
+- `LLM_BASE_URL` — set by the compose files: `http://llm:8080/v1` in the deployed
   stack, `http://10.0.2.2:8080/v1` in a dev run. Default outside Docker:
   `http://127.0.0.1:8080/v1`.
-- `LLM_API_KEY` — the shared LLM checks no key, so leave it unset (the client
-  sends a placeholder). If one is ever needed, it goes in `.env` only.
 - `DATABASE_URL` — set by `compose.yaml` from `DB_PASSWORD`.
 - Optional tuning: `LLM_MODEL` (default `qwen4-35b-a3b`), `LLM_REASONING_EFFORT`
   (default `off`; `low`, `high` or `xhigh` turn thinking on, which is slow),
@@ -206,9 +210,11 @@ recreate the backend.
 
 ## Deployment
 
-The app runs only on the home server, as a client stack of the `apps` user,
-from `/home/apps/stacks/phonetic-chess`. It is reachable only on
-`127.0.0.1:8090` there; nothing is published beyond localhost.
+The app runs only on the home server, as a client stack run by root through
+`sudo deploy-app`, from `/srv/stacks/phonetic-chess` (root-owned, mode 700). It
+is reachable only on `127.0.0.1:8090` there; nothing is published beyond
+localhost. Its backend reaches the shared LLM over its own internal network,
+`llm-phonetic-chess`, with its own key.
 
 How a change ships:
 
@@ -227,33 +233,57 @@ How a change ships:
 
 ### One-time setup (the admin account with sudo)
 
-Run these after the pull request that adds `compose.yaml` is merged:
-`deploy-app` checks out `origin/main`, which has no `compose.yaml` before then.
+Steps 1-3 prepare the server and can run before a merge. Step 4 deploys
+`origin/main`, so it runs only after the pull request that changes
+`compose.yaml` is merged. A step whose result already exists is skipped.
 
-1. Clone the stack folder as `apps`:
+First, the server runbook must already have done these (they are not in this
+repo):
 
-   ```bash
-   sudo -u apps -H git clone https://github.com/yoman321/phonetic-chess.git /home/apps/stacks/phonetic-chess
-   ```
-2. Write its `.env` from `.env.example` (set `DB_PASSWORD`), then lock it down:
+- the internal Docker network `llm-phonetic-chess` exists, with the LLM
+  container on it under the alias `llm`;
+- this app's key is in llama-server's key file;
+- `/srv/stacks` exists, root-owned, mode 700, and `/data/clients` is root-owned.
 
-   ```bash
-   sudo -u apps -H nano /home/apps/stacks/phonetic-chess/.env
-   sudo -u apps chmod 600 /home/apps/stacks/phonetic-chess/.env
-   ```
-3. Make the data folder, owned by `apps` (a root-owned folder is not writable
-   by postgres under rootless Docker):
+1. Clone the stack folder as root, and lock it down. `deploy-app` checks out
+   commits here as root: nobody edits or commits in it.
 
    ```bash
-   sudo install -d -o apps -g apps /data/clients/phonetic-chess /data/clients/phonetic-chess/pg
+   sudo git clone https://github.com/yoman321/phonetic-chess.git /srv/stacks/phonetic-chess
+   sudo chmod 700 /srv/stacks/phonetic-chess
    ```
+2. Write its `.env`. If it is missing, start from the template, then edit it:
+
+   ```bash
+   sudo install -m 600 /srv/stacks/phonetic-chess/.env.example /srv/stacks/phonetic-chess/.env
+   sudoedit /srv/stacks/phonetic-chess/.env
+   sudo chmod 600 /srv/stacks/phonetic-chess/.env
+   ```
+
+   Set `LLM_API_KEY` to this app's key. On a fresh install, set a new
+   `DB_PASSWORD` (`openssl rand -hex 24`). If a stack ever ran under the old
+   service user, its database needs that stack's old `DB_PASSWORD`, unchanged:
+   Postgres set it when the data folder was made and ignores later changes.
+   Copy it from the old stack folder's `.env` if that still exists. If the data
+   folder holds data and the old password is lost, stop and ask the owner.
+3. Make the data folder, only if it is missing (root-owned, empty; nothing is
+   migrated):
+
+   ```bash
+   sudo install -d /data/clients/phonetic-chess/pg
+   ```
+
+   If it already exists, leave it: never delete, re-init or `chown -R` it. If
+   the first `up` logs a permission error on the data folder, stop and ask the
+   owner.
 4. Check that port 8090 is free (this must print nothing), then deploy:
 
    ```bash
    ss -ltn | grep ':8090 '
    sudo deploy-app phonetic-chess
    ```
-5. Let deploy-watch take over. Add this line with `sudoedit /etc/homeserver-pipeline/projects.conf`:
+5. Let deploy-watch take over. Add this line with `sudoedit /etc/homeserver-pipeline/projects.conf`
+   (skip if it is already listed):
 
    ```
    phonetic-chess  yoman321/phonetic-chess  main  yes  http://127.0.0.1:8090/  -
@@ -267,19 +297,23 @@ Run these after the pull request that adds `compose.yaml` is merged:
    ```bash
    ssh -N -L 8090:127.0.0.1:8090 <your-ssh-alias>
    ```
-7. First-deploy checklist. The apps stack is the first to use the shared `llm`
-   network, the `/data/clients` folder and `http://llm:8080/v1` (a dev run
-   swaps all three), so check:
+7. First-deploy checklist. The deployed stack is the first to use
+   `llm-phonetic-chess`, the `/data/clients` folder, `http://llm:8080/v1` and
+   this app's key (a dev run swaps all four), so check:
    - `deploy-app`'s closing `docker compose ps` shows `db` healthy and
      `backend` and `frontend` up;
    - `migrate` exited 0 — plain `ps` hides exited containers:
 
      ```bash
-     sudo -u apps -H docker compose -f /home/apps/stacks/phonetic-chess/compose.yaml ps -a
+     sudo docker compose -f /srv/stacks/phonetic-chess/compose.yaml ps -a
      ```
    - the page loads on 8090;
    - one single-player game: the AI moves and says a chat line (an engine
-     fallback says nothing).
+     fallback says nothing). That one move proves the network, the `llm` alias
+     and the key at once.
+
+Never run `docker compose config` on the stack folder: it prints the `.env`
+values, secrets included.
 
 ## Cost & Abuse Protection
 
@@ -289,7 +323,6 @@ The move-prompt benchmark's judge CLI is the one paid call left (see Benchmarks)
 
 - **App-level rate limiting** (Flask-Limiter) is the recommended next hardening
   step to cap game creation and LLM calls.
-- The backend API has no auth. It has no host port; inside homeserver, the stack
-  and other containers on the shared `llm` Docker network can reach it. Its name
-  there is `backend`: another stack must not join `llm` with a service of that
-  name, or the two names would clash in Docker's DNS.
+- The backend API has no auth. It has no host port; inside homeserver, only its
+  own stack and the LLM container (on `llm-phonetic-chess`) share a network
+  with it.

@@ -42,7 +42,7 @@ frontend/
     modules/                  one folder per component, .jsx + .css
       Menu/ GameView/ Chessboard/ Chatbox/ EvalBar/ Avatar/ FatalError/
 
-compose.yaml                  apps stack: db + migrate + backend + frontend
+compose.yaml                  deployed stack: db + migrate + backend + frontend
 compose.dev.yaml              dev run override (port 8091, named volume, LLM at 10.0.2.2)
 ```
 
@@ -69,7 +69,8 @@ backend container :5001 (expose only, no host port)
         │
         ├──→ db container :5432   postgres:16-alpine, no host port
         └──→ http://llm:8080/v1   shared Qwen (llama.cpp), OpenAI-compatible, via
-                                  the openai SDK, over the external `llm` network
+                                  the openai SDK, over its own internal network
+                                  `llm-phonetic-chess`, where the LLM answers as `llm`
                                   (dev run: http://10.0.2.2:8080/v1)
 
 migrate container (one-shot)   psql -1 -f schema.sql against db, on every `up`;
@@ -484,10 +485,11 @@ chat message.
 
 The LLM settings are read once at import (`llm.py`), so the backend must restart
 to pick up a change. `LLM_BASE_URL` points at any OpenAI-compatible server
-(compose sets it: `http://llm:8080/v1` for the apps stack, `http://10.0.2.2:8080/v1`
-for a dev run; default `http://127.0.0.1:8080/v1`). `LLM_API_KEY` defaults to a
-placeholder, because the shared server checks no key and the SDK refuses a missing
-one. `DATABASE_URL` is read per connection by `db.py`; `compose.yaml` builds it
+(compose sets it: `http://llm:8080/v1` for the deployed stack, `http://10.0.2.2:8080/v1`
+for a dev run; default `http://127.0.0.1:8080/v1`). `LLM_API_KEY` is this app's
+own key: the shared server checks a key per app, and `compose.yaml` refuses to
+start without it (`${LLM_API_KEY:?}`). Outside Docker it defaults to a placeholder,
+only so the SDK starts. `DATABASE_URL` is read per connection by `db.py`; `compose.yaml` builds it
 from `DB_PASSWORD`, so the value in `backend/.env` is ignored under Docker. The
 stack's `.env` reaches the backend through `env_file`.
 
@@ -514,9 +516,9 @@ requires a rebuild rather than a restart.
 
 ## Deployment
 
-The stack runs on homeserver as a client stack of the `apps` user, from
-`/home/apps/stacks/phonetic-chess` (`compose.yaml`, from the server's client
-template). Only the frontend publishes a port, on `127.0.0.1:8090`; people reach
+The stack runs on homeserver as a client stack, run by root through
+`sudo deploy-app` from `/srv/stacks/phonetic-chess` (root-owned, mode 700;
+`compose.yaml`, from the server's client template). Only the frontend publishes a port, on `127.0.0.1:8090`; people reach
 it through an SSH tunnel. Database data lives under
 `/data/clients/phonetic-chess/pg`, which the server backs up nightly (the db
 carries the `backup.postgres` labels).
@@ -531,13 +533,15 @@ recreates the database container. The frontend restarts whenever the backend is
 recreated (`depends_on ... restart: true`), because nginx resolves the backend's
 address once, at start.
 
-The backend is the only service on the shared external `llm` network, which it
-needs to reach the LLM. Other containers on that network can reach `backend:5001`;
-the API has no auth (see CORS below).
+The backend is the only service on the external network `llm-phonetic-chess`,
+which it needs to reach the LLM. The server makes that network internal and for
+this app alone, with the LLM container on it as `llm`; it sends this app's
+`LLM_API_KEY` on every call. Besides its own stack, only the LLM container can
+reach `backend:5001`; the API has no auth (see CORS below).
 
 A dev run (`compose.dev.yaml` on top) is the same stack for user `dev`: port
-8091, a named volume, the LLM at `http://10.0.2.2:8080/v1`, and no external
-network.
+8091, a named volume, the LLM at `http://10.0.2.2:8080/v1`, no external
+network, and dev's own LLM key in the repo-root `.env`.
 
 ---
 
