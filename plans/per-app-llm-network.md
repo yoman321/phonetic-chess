@@ -14,9 +14,9 @@ Server facts (done in another repo, not work here): the `apps` user is gone. `su
 4. **Docs and comments name the `apps` user.** README admin steps use `sudo -u apps` and `/home/apps/stacks`. Those steps no longer work.
 
 **Done when**
-- G1-G6 seen failing first, then pass. R1-R5 pass. Verify passes (Docker on homeserver, and CI).
-- C1-C6 output is in the PR body, including the dev run with a Qwen AI move with `outcome = 'ok'`.
-- The rule changes below are approved by the user before the build edits `docs/project.md` Invariants.
+- G1-G7 seen failing first, then pass. R1-R6 pass. Verify passes (Docker on homeserver, and CI).
+- C1-C5 output is in the PR body, including the dev run with a Qwen AI move with `outcome = 'ok'`.
+- The PR body carries the C7 list and says: merge only after the admin confirms it. `deploy-watch` deploys `main` once CI is green, and nothing before merge uses `llm-phonetic-chess`, so an early merge fails the deploy.
 
 ## Design
 
@@ -33,11 +33,12 @@ Server facts (done in another repo, not work here): the `apps` user is gone. `su
   The key equals the name, so no reader confuses it with the old shared `llm`. Docker sees the same network either way. `name:` pins it against any project prefix. No `internal: true` here: the server makes the network internal, and the compose spec rejects other attributes on an external network.
 - `LLM_BASE_URL: http://llm:8080/v1` stays: the LLM answers as `llm` on our network. The service list stays `[db, migrate, backend, frontend]`, so no service of ours is named `llm` and the alias has nothing to clash with.
 - Header comment: stack folder `/srv/stacks/phonetic-chess`, run by root through `sudo deploy-app phonetic-chess`. It follows the template. "apps stack" becomes "deployed stack" (A3).
+- Backend comment, line 70 ("The only service on the shared llm network"): becomes "The only service on `llm-phonetic-chess`: it calls the LLM there."
 - Effect: other client stacks can no longer reach `backend:5001`. Only our stack and the LLM container share a network with it.
 
 ### 2. Key (`compose.yaml`, `llm.py`)
 
-Checked: `env_file: .env` already gives the backend the whole stack `.env`. `llm.py:17` reads `LLM_API_KEY` (placeholder `not-needed` when unset or empty). `llm.py:43` passes it as `api_key=` to `OpenAI(...)`. The SDK sends it as `Authorization: Bearer <key>`, the header `--api-key-file` checks. C6 confirms this in the installed SDK source. So no code change.
+Checked: `env_file: .env` already gives the backend the whole stack `.env`. `llm.py:17` reads `LLM_API_KEY` (placeholder `not-needed` when unset or empty). `llm.py:43` passes it as `api_key=` to `OpenAI(...)`. The SDK sends it as `Authorization: Bearer <key>`, the header `--api-key-file` checks. R6 confirms this with the real SDK. So no code change.
 
 Decision: add `LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY in .env}` under backend `environment:`. Why:
 - A missing key gives 401. `llm.py` maps 401 (`APIStatusError`) to `TimeoutError`, so the human gets `llm_unavailable`, and each AI move falls back to `rank_moves`. The game would look fine while never using the LLM. With `:?`, `docker compose up` refuses to start, and the error names the variable (C2).
@@ -56,20 +57,21 @@ The value comes only from `.env`, never a literal in a compose file. `llm.py`: o
 
 - `.env.example`: header says the deployed stack keeps it in `/srv/stacks/phonetic-chess` with chmod 600, and a dev run at the repo root. The commented `# LLM_API_KEY=` becomes an uncommented, empty, required `LLM_API_KEY=`. Its comment says: the deployed stack uses the app's own key, a dev run uses dev's own key, and never the same key in both.
 - `README.md`:
-  - Dev run: the root `.env` needs `DB_PASSWORD` and `LLM_API_KEY`. "no external `llm` network" becomes `llm-phonetic-chess`.
-  - Environment Variables: `LLM_API_KEY` is required, and `up` refuses to start without it.
-  - Deployment: "run by root through `sudo deploy-app`, from `/srv/stacks/phonetic-chess`".
-  - One-time setup, rewritten, with no `sudo -u apps` and no `/home/apps`. First, a list of what the server runbook (the admin account) must already have done: the internal network `llm-phonetic-chess` with the LLM container on it as `llm`; this app's key added to llama-server's key file; `/srv/stacks` and `/data/clients` root-owned. No runbook commands are written here. Then the steps:
-    1. `sudo git clone ... /srv/stacks/phonetic-chess`, then `sudo chmod 700` it.
-    2. `sudoedit` its `.env` from `.env.example`. If the stack ran before, keep the old `DB_PASSWORD` unchanged: Postgres set it at init and ignores later changes. Add the app's `LLM_API_KEY`, then `sudo chmod 600`.
-    3. `sudo install -d /data/clients/phonetic-chess/pg` (root-owned). Skip if it exists. Existing data stays.
+  - Dev run: lines 102-103 and the line-106 `cp` comment name both `DB_PASSWORD` and `LLM_API_KEY` (a copy of `.env.example` fails `up` until the key is set, by design). Lines 112 and 116: "apps stack" becomes "deployed stack". Line 114: `llm` becomes `llm-phonetic-chess`.
+  - Applying a schema change, line 139: "the apps database" becomes "the deployed stack's database".
+  - Environment Variables: lines 195-196 (wrapped "apps / stack") say "deployed stack". Lines 198-199: `LLM_API_KEY` is required, and `up` refuses to start without it.
+  - Deployment, lines 209-210: "run by root through `sudo deploy-app`, from `/srv/stacks/phonetic-chess`".
+  - One-time setup, rewritten, with no `sudo -u apps` and no `/home/apps`. First, a list of what the server runbook (the admin account) must already have done: the internal network `llm-phonetic-chess` with the LLM container on it as `llm`; this app's key in llama-server's key file; `/srv/stacks` exists, root-owned, mode 700; `/data/clients` root-owned. No runbook commands are written here. Then the steps:
+    1. `sudo git clone ... /srv/stacks/phonetic-chess`, then `sudo chmod 700` it. `deploy-app` checks out commits there as root: nobody edits or commits in it.
+    2. If `.env` is missing: `sudo install -m 600 .env.example .env` in that folder (full paths in the README). Then `sudoedit` it. If the stack ran before, keep the old `DB_PASSWORD` unchanged: Postgres set it at init and ignores later changes. Add the app's `LLM_API_KEY`. Then `sudo chmod 600` again.
+    3. Data folder. If `/data/clients/phonetic-chess/pg` is missing: `sudo install -d /data/clients/phonetic-chess/pg` (root-owned, empty, nothing migrated). If it exists, leave it: never delete, re-init or `chown -R` it. If the first `up` logs a permission error on the data dir, stop and ask the owner.
     4. Port check and deploy, as today.
     5. `projects.conf`, as today. Skip if already listed.
     6. Tunnel, as today.
-    7. Checklist: `sudo docker compose -f /srv/stacks/phonetic-chess/compose.yaml ps -a`. Then one AI move with a chat line, which proves the network, the alias and the key at once.
+    7. Checklist. Line 270 says "The deployed stack is the first to use `llm-phonetic-chess`". Then `sudo docker compose -f /srv/stacks/phonetic-chess/compose.yaml ps -a`, and one AI move with a chat line, which proves the network, the alias and the key at once.
 
-    A step whose result already exists is skipped.
-  - Cost & Abuse: drop the "shared `llm` network" and name-clash text. Say instead: only the LLM container shares a network with the backend.
+    A step whose result already exists is skipped. No README command runs `docker compose config`: with the real `.env` it would print secrets.
+  - Cost & Abuse, lines 292-295: drop the "shared `llm` network" and name-clash text. Say instead: only the LLM container shares a network with the backend.
 - `docs/architecture.md`: line 45 ("apps stack"); line 72 becomes "over its own internal network `llm-phonetic-chess`, where the LLM answers as `llm`"; lines 487-489, the key (required in stacks; the placeholder only outside Docker); lines 517-518, Deployment (root, `/srv/stacks`); lines 534-536, the network paragraph; lines 538-540, the dev run (no external network; dev's key in the root `.env`).
 - `docs/project.md`:
   - Commands: line 58 says "deployed stack", and the dev-run comment needs `DB_PASSWORD` and `LLM_API_KEY`.
@@ -78,16 +80,17 @@ The value comes only from `.env`, never a literal in a compose file. `llm.py`: o
   - Invariants: as in Rule changes.
   - Models and Skills tables are not touched.
 - `docs/gotchas.md`: the entry becomes `network llm-phonetic-chess declared as external, but could not be found`, same fix.
-- `backend/tests/test_compose_files.py` docstring: describes the new network.
+- `backend/tests/test_compose_files.py` docstring: "deployed stack", and describes the new network.
+- `BACKLOG.md`, "Found while working": a startup check that the key works (Out of scope).
 - `handoff.md`: rewritten whole. Drop the backlog line "other containers on the shared `llm` network can reach `backend:5001`".
 
 ## Invariants this keeps
 
-One published port, on `127.0.0.1:8090` (dev: 8091). db/migrate/backend publish nothing. Limits on every service. db data under `/data/clients/phonetic-chess/`, backup labels, `${DB_PASSWORD:?}` 3 times. `migrate` runs in one transaction. One gunicorn worker. Secrets never logged or sent to the frontend: `LLM_API_KEY` stays out of the frontend block, the frontend source and every log call (R4). Missing values stay null. `LLM_MAX_RETRIES` ≤ 3. Every move legal, AI fallback unchanged. The test suite touches only the throwaway database. Public repo: no IP beyond the allowed ones, no key, no admin name, no alias (R2, C5).
+One published port, on `127.0.0.1:8090` (dev: 8091). db/migrate/backend publish nothing. Limits on every service. db data under `/data/clients/phonetic-chess/`, backup labels, `${DB_PASSWORD:?}` 3 times. `migrate` runs in one transaction. One gunicorn worker. Secrets never logged or sent to the frontend: `LLM_API_KEY` stays out of the frontend block, the frontend source and every log call (R4), and a 401 stores no key in `error_detail` (R6). Missing values stay null. `LLM_MAX_RETRIES` ≤ 3. Every move legal, AI fallback unchanged. The test suite touches only the throwaway database. Public repo: no IP beyond the allowed ones, no key, no admin name, no alias (R2, C5).
 
 ## Rule changes (stop and ask)
 
-All in `docs/project.md` Invariants. Each tag is "(Rewritten 2026-12-25, `plans/per-app-llm-network.md`.)".
+Approved by the user 2026-12-25, as written (Q1). All in `docs/project.md` Invariants. Each tag is "(Rewritten 2026-12-25, `plans/per-app-llm-network.md`.)".
 
 1. **Network.** Old: "... Besides its own stack, only containers on the shared `llm` Docker network can reach `backend:5001`, by the template's design; `backend` is the only service on that network." New: "... `backend` is the only service on the external network `llm-phonetic-chess`, which the server makes internal and for this app alone, with the LLM container on it as `llm`. No service joins a network named `llm`. Besides its own stack, only the LLM container shares a network with `backend`." The first three sentences stay word for word.
 2. **Template.** Old: "`compose.yaml` (the apps stack) follows ... and the DB password comes only from `.env`." New: "`compose.yaml` (the deployed stack) follows ... the DB password and the LLM key (`LLM_API_KEY`) come only from `.env`, and `up` refuses to start if either is missing (`${VAR:?}`)." The rest stays word for word.
@@ -96,7 +99,7 @@ All in `docs/project.md` Invariants. Each tag is "(Rewritten 2026-12-25, `plans/
 
 ## Gates
 
-All backend pytest, fast tier, unit, no YAML library. They use the text rules of `test_compose_files.py`: `#` lines are dropped first, then the file is sliced (G5 and G6 read raw text). Each fails on today's files.
+All backend pytest, fast tier, unit, no YAML library. G1-G4 use the text rules of `test_compose_files.py`: `#` lines are dropped first, then the file is sliced. G5-G7 read raw text, and each regex runs over the whole file, so `\s+` spans a line break (README 195-196 wraps "apps / stack", 270-271 wraps "`llm` / network"). Each fails on today's files.
 
 - **G1** `test_compose_files.py`, network membership.
   - The backend block has exactly 1 line `networks: [default, llm-phonetic-chess]`.
@@ -109,36 +112,43 @@ All backend pytest, fast tier, unit, no YAML library. They use the text rules of
   - 0 `internal:` in the file, and 0 `secrets:` (kept).
   - Replaces `test_g3_llm_network_is_external_and_no_secrets`.
 - **G3** `test_compose_files.py`, the key.
-  - The backend block has exactly 1 `LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY in .env}`.
+  - `_nested(be, "environment", "LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY in .env}")`, and the backend block has exactly 1 such line.
   - `${LLM_API_KEY:?` appears exactly 1 time in `compose.yaml`.
   - db, migrate and frontend each have 0 `LLM_API_KEY`.
   - `compose.dev.yaml` has 0 `LLM_API_KEY`.
+  - G3 checks text only. C2 is the only proof that `up` really refuses.
 - **G4** `test_secrets_stay_server_side.py::test_g7_env_example_holds_no_value`: the uncommented, non-blank lines of `.env.example` are exactly `["DB_PASSWORD=", "LLM_API_KEY="]`. Tightened from 1 required line to 2, and still no value.
 - **G5** new `backend/tests/test_no_apps_user.py`, raw text.
-  - Files: `compose.yaml`, `compose.dev.yaml`, `.env.example`, `README.md`, `docs/project.md`, `docs/architecture.md`, `docs/gotchas.md`, `backend/controller_operations/llm.py`.
-  - Case-insensitive count 0 for each of: `/home/apps`, `-u apps`, `-o apps`, `-g apps`, `apps stack`, `` `apps` ``.
-  - `compose.yaml` holds `/srv/stacks/phonetic-chess` exactly 1 time. `README.md` holds it at least 1 time.
-  - Today `README.md` alone has 6 `/home/apps`.
-- **G6** `test_no_apps_user.py`, raw text, the same 8 files.
-  - 0 matches of `` `llm`\s+(Docker\s+)?network`` and 0 of `network llm\b(?!-)`.
+  - Files (9): `compose.yaml`, `compose.dev.yaml`, `.env.example`, `README.md`, `docs/project.md`, `docs/architecture.md`, `docs/gotchas.md`, `backend/controller_operations/llm.py`, `backend/tests/test_compose_files.py`.
+  - Case-insensitive, 0 matches for each of: `/home/apps`, `-[ugo]\s+apps\b`, `apps\s+stack`, `apps\s+database`, `` `apps` ``.
+  - `compose.yaml` and `README.md` each hold `/srv/stacks/phonetic-chess` at least 1 time.
+  - Today `README.md` alone has 5 `/home/apps` (lines 210, 236, 241, 242, 278).
+- **G6** same file, raw text, the same 9 files, case-sensitive.
+  - 0 matches of each of: `` `llm`\s+(Docker\s+)?network``, `\bllm\s+(Docker\s+)?network`, `network\s+llm\b(?!-)`. The new name has `-` after `llm`, so it is not hit.
   - `docs/gotchas.md` holds `network llm-phonetic-chess declared as external` exactly 1 time.
-  - Today README says "external `llm` network".
+  - Today: `compose.yaml:70` ("shared llm network") and README 114 ("external `llm` network").
+- **G7** same file, the approved rule text in `docs/project.md`, `## Invariants` slice. Each anchor starts exactly 1 line:
+  - "- `compose.yaml` publishes only the frontend": the line holds `llm-phonetic-chess`.
+  - "- `compose.yaml` (the ": the line holds `LLM_API_KEY` and `${VAR:?}`.
+  - "- The repo is public.": the line holds `/srv/stacks/phonetic-chess` and `llm-phonetic-chess`.
+  - Today none of the three holds those strings.
 
 Regression (pass before and after; not failing-first):
-- **R1** `test_g4_dev_override`: unchanged, plus `compose.dev.yaml` has 0 `llm-phonetic-chess`. The override keeps `networks: !reset {}` (1 line) and `networks: !override [default]` (1).
-- **R2** `test_public_repo.py` stays green, run after `handoff.md` is rewritten.
+- **R1** `test_g4_dev_override`: unchanged, plus `compose.dev.yaml` has 0 `llm-phonetic-chess`. The override keeps `networks: !reset {}` (1 line) and `networks: !override [default]` (1). This tests text only: C1 alone proves the merge drops `llm-phonetic-chess`.
+- **R2** `test_public_repo.py` stays green, run after `handoff.md` is rewritten. It encodes no `apps` allowance (grep: no `apps`, `srv` or `llm`), so rule change 3 needs no test change.
 - **R3** `test_llm_provider.py` G1 cases unchanged: unset or empty key gives the placeholder, and `K_SENTINEL` reaches the client.
 - **R4** `test_secrets_stay_server_side.py`: `llm.py` has exactly 2 lines with `LLM_API_KEY` and 1 `api_key=LLM_API_KEY`. The frontend block has 0.
 - **R5** The other `test_g3_*` tests unchanged: 4 services with limits, 1 port, db template, `${DB_PASSWORD:?` ×3, `networks:` counts `{db:0, migrate:0, backend:1, frontend:0}`.
+- **R6** `test_llm_provider.py`, the key on a 401. `_pick_move_from_messages` gets `client=` a real `OpenAI(api_key="K_SENTINEL", max_retries=0, http_client=...)` whose transport answers 401 with a llama-server-style body that names no key, and a `log` fake that records each `add_attempt`. Assert: the request carried `Authorization: Bearer K_SENTINEL`; `K_SENTINEL` is in no `error_detail` and not in the raised `TimeoutError` text. The transport is `httpx.MockTransport`; `httpx` is installed as `openai`'s own requirement. Read the installed `openai` and `httpx` source before writing the calls. No requirements change: if one is needed, stop and ask. It passes today (the key path does not change), so it is a regression check, not a gate.
 
 ## Checks (not pytest; output in the PR body)
 
 - **C1** As `dev`, with scratch values on the command line (`DB_PASSWORD=x LLM_API_KEY=x docker compose ... config --format json`).
   - Dev merge: 1 port (`127.0.0.1:8091`), no external network, no `llm-phonetic-chess`.
   - `compose.yaml` alone: `llm-phonetic-chess` is external, the backend is on `[default, llm-phonetic-chess]`, and deploy-app's port check passes.
-  - Only extracted facts go in the PR, never the config.
-- **C2** Missing key fails loudly. Run `config` on `compose.yaml` with `DB_PASSWORD` set and `LLM_API_KEY` unset, and an empty env file (read `docker compose --help` for `--env-file` first). Expect a non-zero exit and an error that names `LLM_API_KEY`. Paste that line.
-- **C3** Does the shared LLM check keys yet? Run `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/v1/chat/completions`, with no key. The body is empty, so nothing is generated. 401 means keys are checked. Any other code means not yet.
+  - Only extracted facts go in the PR, never the config. `config` inlines `env_file`, so C1 and C2 run while the root `.env` holds only scratch values (`x`), before dev's real key goes in for C4, and the output is piped into an extractor so only the facts print. `config` never runs with a real `.env`.
+- **C2** Missing key fails loudly. Run `config` on `compose.yaml` with the root `.env` holding only `DB_PASSWORD=x` and `LLM_API_KEY` unset in the shell. Expect a non-zero exit and an error that names `LLM_API_KEY`. Paste that line.
+- **C3** Does the shared LLM check keys yet? Run `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/v1/chat/completions`, with no key. The body is empty, so nothing is generated. 401 means keys are checked. Any other code means not yet. On 2026-12-25 it gave 400 (A7); run it again at build time.
 - **C4** Dev run, the dev-first evidence. Same volume rules as `plans/homeserver-qwen.md` C2: paste `docker volume ls`, and run `down -v` only on this branch's own volumes.
   - `up -d --build` on 8091.
   - `docker compose ... exec backend python -c` prints only `llm._client.api_key != 'not-needed'` → True.
@@ -148,39 +158,47 @@ Regression (pass before and after; not failing-first):
   - The PR also says the dev run drops the network, so `llm-phonetic-chess` is first used by the first deploy (README step 7).
   - If C3 was 401 and dev has no key: stop and ask.
 - **C5** Privacy grep of the diff, as in `plans/homeserver-qwen.md` C3: IPv4, private-network words, key patterns, and `PRIVACY_EXTRA_NEEDLES`. Counts only.
-- **C6** In the Docker venv, read the `openai` source where `auth_headers` builds `Authorization: Bearer`. Put the file and line in the PR.
+- **C6** Dropped in round 1: R6 checks the `Authorization` header with the real SDK, in CI.
+- **C7** Pre-merge list, done by the admin account, not by agents. The PR body carries it as a checklist; the admin answers yes or no, and prints no secret.
+  - `llm-phonetic-chess` exists, is internal, and the LLM container is on it as `llm`.
+  - This app's key is in llama-server's key file, and `/srv/stacks/phonetic-chess/.env` has a non-empty `LLM_API_KEY` (checked by a count, never by printing the line or running `config`).
+  - `/data/clients/phonetic-chess/pg` is new and empty, or the admin has checked (`sudo ls -ln`) that an existing one works under the rootful postgres entrypoint (A4).
 
 ## Assumptions
 
 - A1 The LLM stays reachable from dev at `127.0.0.1:8080` and `10.0.2.2:8080`, as the server's dev rules say today. The server change touches only container networks.
 - A2 The server's template (`~/templates/client-compose.yaml`, still the old `llm` shape today) will move to `llm-<name>`. If its shape differs, the names in this plan win, and the PR says so.
 - A3 "apps stack" in prose becomes "deployed stack". Only text in files this plan already edits changes. The `apps` fixture name in `test_compose_files.py` stays: it is an identifier, and renaming it is churn.
-- A4 On rootful Docker, the postgres entrypoint runs as root and takes ownership of `pg`. So a root-owned `/data/clients/phonetic-chess/pg` works, and existing data keeps working.
-- A5 llama-server's 401 body names no key, so `error_detail` in `llm_call_attempts` holds no secret.
+- A4 Unverified: on rootful Docker the postgres entrypoint runs as root and takes ownership of `pg`, so a new root-owned `pg` works. For a `pg` left by the old `apps` stack, the admin confirms it before merge (C7). The README never deletes, re-inits or `chown -R`s it.
+- A5 llama-server's 401 body names no key, so `error_detail` in `llm_call_attempts` holds no secret. R6 covers the SDK side with a stand-in body; the real body stays an assumption, stated in the PR.
 - A6 The `llm.py` change is comments only. No behavior changes.
+- A7 On 2026-12-25 the shared LLM did not check keys yet: a POST of `{}` with no key gave 400, not 401. So C4 may prove only that the key reaches the backend.
 
 ## Out of scope
 
 - A startup check that the key works. A wrong (not missing) key still makes AI moves fall back. Only README step 7 catches it. → `BACKLOG.md`.
-- Server runbook work: the network, `internal`, the alias, key files, `/srv/stacks`, the template.
+- Server runbook work: the network, `internal`, the alias, key files, `/srv/stacks`, the template. The C7 checks are the admin's.
 - Rate limiting and open CORS, unchanged.
 - `docs/project.md` Models and Skills tables (another open PR).
 - `plans/` history that names `apps`.
 
 ## Open questions
 
-- Q1 Rule changes 1-3 above: the network, the template and public-repo invariants. They need the user's yes.
-- Q2 Security: the LLM call carries a per-app key, and a missing key stops `up` (`${LLM_API_KEY:?}`) instead of the silent placeholder.
-- Q3 Security: dev gets its own LLM key from the admin account. It sits in the gitignored repo-root `.env`, which the nightly copy of `/home/dev/projects` includes. Dev never holds the deployed stack's key.
+None.
+
+Answered:
+- Q1 Rule changes 1-3 as written in Rule changes. Approved by the user 2026-12-25.
+- Q2 A per-app key, and `up` refuses to start when it is missing. Approved by the user 2026-12-25.
+- Q3 Dev's own separate key, in the gitignored repo-root `.env`. Approved by the user 2026-12-25.
 
 ## Order of work
 
-1. Wait for the answers to Q1-Q3, which the main session asks in one message.
-2. Write G1-G6. Run them and show each failing for missing behavior. Commit them alone.
-3. Edit `compose.yaml`, the `compose.dev.yaml` header, `.env.example` and the `llm.py` comments.
-4. Edit the docs: README, `docs/architecture.md`, `docs/gotchas.md`, and `docs/project.md` (the approved rule text).
-5. Run Verify in Docker, with `PRIVACY_EXTRA_NEEDLES` on the command line. Then C1, C2, C3, C5, C6. Then the C4 dev run.
-6. Rewrite `handoff.md`. Push, then open the PR with the gates, checks, decisions, assumptions and open items.
+1. Q1-Q3 are approved. Nothing to wait for.
+2. Write G1-G7 and R6. Run G1-G7 and show each failing for missing behavior. Commit them alone.
+3. Edit `compose.yaml` (network, key, both comments), the `compose.dev.yaml` header, `.env.example`, the `llm.py` comments and the `test_compose_files.py` docstring.
+4. Edit the docs: README, `docs/architecture.md`, `docs/gotchas.md`, `docs/project.md` (the approved rule text) and `BACKLOG.md`.
+5. Run Verify in Docker, with `PRIVACY_EXTRA_NEEDLES` on the command line. Then C1 and C2 (scratch root `.env`), C3, C5. Then put dev's real key in the root `.env` and do the C4 dev run.
+6. Rewrite `handoff.md`. Push, then open the PR with the gates, checks, decisions, assumptions, open items and the C7 list.
 
 ## Review round 1
 
@@ -285,3 +303,42 @@ DISPUTE invariants #7 and gates #4 (in part): they ask for more positive prose g
 Withdrawn: my earlier dispute of gates #6. I agree "at least 1" for `/srv/stacks/phonetic-chess` in `compose.yaml` (invariants agrees too).
 
 Checked, no finding: no change to Models or Skills tables, `AGENTS.md` or `.github/workflows/ci.yml`. A grep of `.github`, `.claude`, `backend/Dockerfile`, `backend/scripts` and frontend config found no reference to `apps`, `/home/apps` or the shared `llm` network. Server-side work stays out of the repo. The invariants file was still a placeholder when I read it, so nothing from that lens is cross-checked yet.
+
+## Decisions round 1
+
+Recorded first: the user approved Q1-Q3 on 2026-12-25 (rule changes 1-3 as written; the per-app key with `up` refusing when it is missing; dev's own key in the gitignored root `.env`). Open questions now lists them as answered. Also recorded: on 2026-12-25 a keyless POST of `{}` gave 400, not 401 (A7, C3).
+
+Disputes. Scope #4 against gates #4 and invariants #7: gates wins. The Invariants rewrite is the stop-and-ask part of this plan, and G7 is 3 line asserts. README stays in G5, because its admin commands are broken steps, not wording. Gates against invariants #5: gates wins, since AGENTS.md already covers a gate that cannot pass. Invariants #2 (admin runs `config`) against invariants #6 (never `config` with the real `.env`): #6 wins, so C7 uses yes/no and counts.
+
+- invariants 1: **Applied another way.** New R6, not a gate: it passes today, since the key path does not change. It drives the real SDK through `httpx.MockTransport` with a 401, checks no `K_SENTINEL` in `error_detail` or the `TimeoutError` text, and checks the `Authorization` header. That replaces C6. Checked `llm.py` 346-354: `str(e)` goes into both.
+- invariants 2: **Applied another way.** Done when and C7: the merge waits for the admin's pre-merge list. Counts and yes/no only, no `config` run (see disputes).
+- invariants 3: **Applied.** README step 3 makes `pg` only if missing, and never deletes, re-inits or `chown -R`s it. A permission error means stop and ask. A4 is marked unverified and checked in C7. Not a stop-and-ask: no data is deleted or rewritten.
+- invariants 4: **Applied.** Checked `compose.yaml:70`. Design 1 lists the comment, and G6 adds `\bllm\s+(Docker\s+)?network` (case-sensitive).
+- invariants 5: **Rejected.** AGENTS.md already says a gate that cannot pass is a plan defect, and Q1 is now approved.
+- invariants 6: **Applied.** C1 says `config` runs only with a scratch root `.env`, with its output piped into an extractor. Design 4 says no README command runs `config`.
+- invariants 7: **Applied.** New G7: 3 anchored Invariants lines in `docs/project.md`. Checked that each anchor starts exactly 1 line today and none holds the new strings.
+- invariants 8: **Applied.** Checked README 195-196 ("in the apps" / "stack"). G5 uses `apps\s+stack` over the whole file text. Design 4 lists that bullet.
+- invariants 9: **Applied.** See scope 1 and 8.
+- gates 1: **Applied.** Same as invariants 8.
+- gates 2: **Applied.** Same as invariants 4. Also README 270-271 wraps "`llm`" / "network", so G5-G7 run regexes over the whole file.
+- gates 3: **Applied.** Counted 5 `/home/apps` lines in README (210, 236, 241, 242, 278).
+- gates 4: **Applied.** Same as invariants 7, with per-line anchors instead of file counts.
+- gates 5: **Applied.** `backend/tests/test_compose_files.py` added to the G5/G6 file list. Its docstring says "the apps stack" today.
+- gates 6: **Applied.** `/srv/stacks/phonetic-chess` is now "at least 1" in `compose.yaml`.
+- gates 7: **Applied.** G3 uses `_nested(be, "environment", ...)` and says C2 is the only behavioral proof.
+- gates 8: **Applied.** R1 says only C1 proves the merge drops the network.
+- gates 9: **Applied.** No new text beyond scope 8: the README dev-run line names `LLM_API_KEY`.
+- gates 10: **Applied.** Checked README 139. G5 bans `apps\s+database`.
+- gates 11: **Applied another way.** Same as invariants 1 (R6).
+- scope 1: **Applied another way.** `sudo install -m 600 .env.example .env` when `.env` is missing, so it is never readable, then `sudoedit`, then `chmod 600` again.
+- scope 2: **Applied.** Same as invariants 3. "Existing data stays" is dropped as a claim.
+- scope 3: **Applied.** The prerequisites name `/srv/stacks` (exists, root, 700), since the runbook owns it. Step 1 says `deploy-app` checks out commits there as root, so nobody edits or commits in it.
+- scope 4: **Rejected.** See disputes. G6 already lives in G5's file.
+- scope 5: **Applied.** Checked README 112, 116, 139, 195-196 and also 270. Design 4 lists each. G5 bans `apps\s+database`.
+- scope 6: **Applied.** `BACKLOG.md` added to Design 4 and Order step 4.
+- scope 7: **Applied.** Grep of `test_public_repo.py` for `apps`, `srv`, `llm`: no match. R2 says so.
+- scope 8: **Applied.** Checked README 106. Design 4 names lines 102-103 and 106.
+- scope 9: **Applied.** Same as invariants 4.
+- scope 10: **Applied.** Same as gates 3.
+- scope 11: **Applied.** Same as invariants 3.
+- scope 12: **Applied.** Same as invariants 2.
