@@ -86,4 +86,5 @@ def test_g7_env_example_holds_no_value():
     lines = (REPO_ROOT / ".env.example").read_text().splitlines()
     live = [ln.strip() for ln in lines
             if ln.strip() and not ln.lstrip().startswith("#")]
-    assert live == ["DB_PASSWORD="]
+    # G4, plans/per-app-llm-network.md: the LLM key is required too.
+    assert live == ["DB_PASSWORD=", "LLM_API_KEY="]

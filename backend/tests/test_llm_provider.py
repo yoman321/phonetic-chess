@@ -180,3 +180,49 @@ def test_r1_missing_token_details_stay_null():
     assert row["reasoning_tokens"] is None
     assert row["prompt_tokens"] == 97
     assert row["completion_tokens"] == 9
+
+
+# --- R6, plans/per-app-llm-network.md: the key on a 401 ----------------------
+
+class _AttemptLog:
+    def __init__(self):
+        self.attempts = []
+        self.finished = []
+
+    def add_attempt(self, attempt, outcome, started, **kwargs):
+        self.attempts.append({"attempt": attempt, "outcome": outcome, **kwargs})
+
+    def finish(self, outcome, **kwargs):
+        self.finished.append(outcome)
+
+
+def test_r6_key_goes_only_in_the_auth_header(pinned):
+    """The real SDK sends the key as a Bearer header, and a 401 keeps it out
+    of `error_detail` and the raised error. The body is ours (llama-server's
+    real one is assumed keyless), so this guards only the SDK echoing it."""
+    import httpx
+    from openai import OpenAI
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(401, json={"error": {
+            "code": 401, "message": "Invalid API Key",
+            "type": "authentication_error"}})
+
+    client = OpenAI(api_key="K_SENTINEL", base_url="http://llm:8080/v1",
+                    max_retries=0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    log = _AttemptLog()
+    with pytest.raises(TimeoutError) as err:
+        llm._pick_move_from_messages("sys", "user", CANDS, {"e2e4", "d2d4"},
+                                     log=log, client=client,
+                                     sleeper=lambda s: None)
+    assert seen == ["Bearer K_SENTINEL"]
+    assert len(log.attempts) == 1
+    assert log.attempts[0]["outcome"] == "transport"
+    assert log.attempts[0]["status_code"] == 401
+    assert log.finished == ["transport"]
+    assert "K_SENTINEL" not in log.attempts[0]["error_detail"]
+    assert "K_SENTINEL" not in str(err.value)

@@ -132,7 +132,6 @@ def test_g3_backend_reaches_the_llm_and_waits_for_migrate(apps):
     _lines_, svc = apps
     be = svc["backend"]
     assert _count(be, "LLM_BASE_URL: http://llm:8080/v1") == 1
-    assert _count(be, "networks: [default, llm]") == 1
     assert _nested(be, "migrate", "condition: service_completed_successfully")
     assert _count(be, "restart: unless-stopped") == 1
     assert _count(be, "command:") == 0
@@ -169,11 +168,39 @@ def test_g3_frontend_restarts_with_backend(apps):
     assert _count(fe, "restart: unless-stopped") == 1
 
 
-def test_g3_llm_network_is_external_and_no_secrets(apps):
+# --- G1, G2, G3: plans/per-app-llm-network.md ---------------------------------
+
+def test_g1_backend_alone_on_its_own_llm_network(apps):
+    _lines_, svc = apps
+    assert _count(svc["backend"], "networks: [default, llm-phonetic-chess]") == 1
+    lines = [ln for block in svc.values() for ln in block]
+    shared = [ln for ln in lines
+              if re.match(r"^\s+networks:.*[\[ ,]llm[\],]", ln)
+              or re.match(r"^\s+-\s+llm\s*$", ln)]
+    assert shared == []
+
+
+def test_g2_llm_network_is_external_with_a_fixed_name(apps):
     lines, _svc = apps
     nets = _top_slice(lines, "networks")
-    assert _nested(nets, "llm", "external: true")
+    keys = [ln for ln in nets if re.match(r"^  \S+:", ln)]
+    assert keys == ["  llm-phonetic-chess:"]
+    body = [ln.strip() for ln in nets if ln.strip() and ln not in keys]
+    assert sorted(body) == ["external: true", "name: llm-phonetic-chess"]
+    assert _count(lines, "internal:") == 0
     assert _count(lines, "secrets:") == 0
+
+
+def test_g3_llm_key_only_from_env_and_required(apps, dev):
+    lines, svc = apps
+    key = "LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY in .env}"
+    assert _nested(svc["backend"], "environment", key)
+    assert _count(svc["backend"], key) == 1
+    assert _count(lines, "${LLM_API_KEY:?") == 1
+    for name in ("db", "migrate", "frontend"):
+        assert _count(svc[name], "LLM_API_KEY") == 0, name
+    dev_lines, _dev_svc = dev
+    assert _count(dev_lines, "LLM_API_KEY") == 0
 
 
 # --- G4 ------------------------------------------------------------------------
@@ -188,7 +215,8 @@ def test_g4_dev_override(dev):
     assert _count(svc["db"], "db_data") == 1
     assert _count(_top_slice(lines, "volumes"), "db_data:") == 1
     assert sum(1 for ln in lines if ln == "networks: !reset {}") == 1
-    for bad in ("/data/clients", "8090", "llm:8080", "external:"):
+    for bad in ("/data/clients", "8090", "llm:8080", "external:",
+                "llm-phonetic-chess"):
         assert _count(lines, bad) == 0, bad
 
 
