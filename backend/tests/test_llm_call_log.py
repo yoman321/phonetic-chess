@@ -97,13 +97,17 @@ def _explain_reply(intent="an intent", rationale="a rationale"):
     return json.dumps({"intent": intent, "rationale": rationale})
 
 
+# Any URL: the fakes never send it anywhere.
+FAKE_LLM_URL = "http://llm.invalid/v1"
+
+
 def _connection_error():
-    return APIConnectionError(request=httpx.Request("POST", llm.GROQ_BASE_URL))
+    return APIConnectionError(request=httpx.Request("POST", FAKE_LLM_URL))
 
 
 def _status_error(status):
     """What the SDK raises once its own retries are spent on an HTTP error."""
-    request = httpx.Request("POST", llm.GROQ_BASE_URL)
+    request = httpx.Request("POST", FAKE_LLM_URL)
     response = httpx.Response(status, request=request)
     return APIStatusError(f"Error code: {status}", response=response, body=None)
 

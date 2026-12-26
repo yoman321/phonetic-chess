@@ -285,4 +285,4 @@ def test_the_explain_call_uses_the_same_client_settings(explaining):
     assert kwargs["response_format"] == {"type": "json_object"}
     assert kwargs["max_tokens"] == llm.LLM_MAX_TOKENS
     assert kwargs["extra_body"]["reasoning_effort"] == llm.LLM_REASONING_EFFORT
-    assert kwargs["extra_body"]["reasoning_format"] == "hidden"
+    assert "reasoning_format" not in kwargs["extra_body"]
