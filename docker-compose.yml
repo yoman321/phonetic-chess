@@ -2,9 +2,11 @@
 # Run: `docker compose up --build` from this directory.
 # Then open http://localhost:8080
 #
-# The backend calls Groq for LLM moves (see controller_operations/llm.py).
-# Set GROQ_API_KEY in backend/.env — it gets injected into the container
-# at runtime via env_file.
+# The backend calls the shared LLM on homeserver for AI moves (see
+# controller_operations/llm.py). No key. For a dev run on homeserver, set
+# LLM_BASE_URL=http://10.0.2.2:8080/v1 in backend/.env: inside a container,
+# 127.0.0.1 is the container itself. In production, docker-compose.prod.yml
+# sets it from the root .env next to this file.
 
 services:
   db:

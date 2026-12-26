@@ -215,6 +215,50 @@ def no_llm(monkeypatch):
     return calls
 
 
+class _RealLlmGuard:
+    """Stands in for llm._client, so no test reaches the shared LLM (N4,
+    plans/llm-tailscale.md). With no key, the default URL would really answer.
+
+    It counts calls and raises a connection error at once (no retry loop, no
+    backoff). The raise alone would not do: ai_turn catches every exception
+    and falls back, so the count is checked at teardown.
+    """
+
+    def __init__(self, max_retries):
+        import httpx
+
+        self._request = httpx.Request("POST", "http://guard.invalid/v1")
+        self.max_retries = max_retries
+        self.calls = 0
+        self.chat = self
+        self.completions = self
+        self.with_raw_response = self
+
+    def create(self, **_kwargs):
+        from openai import APIConnectionError
+
+        self.calls += 1
+        raise APIConnectionError(request=self._request)
+
+    def check(self):
+        if self.calls:
+            pytest.fail(f"a test reached the real LLM client {self.calls} time(s) "
+                        "with no fake")
+
+
+@pytest.fixture(autouse=True)
+def real_llm_guard(monkeypatch):
+    if os.environ.get("LLM_LIVE"):
+        yield None
+        return
+    from controller_operations import llm
+
+    guard = _RealLlmGuard(llm.SDK_MAX_RETRIES)
+    monkeypatch.setattr(llm, "_client", guard)
+    yield guard
+    guard.check()
+
+
 # --- integration tier -------------------------------------------------------
 # Everything below imports application, which connects at import time, so it is
 # reached only from a fixture. Collection must stay possible without a database.
