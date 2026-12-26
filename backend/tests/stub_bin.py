@@ -1,9 +1,9 @@
-"""Fake commands for testing shell scripts (`testdb.sh`, `check_skips.py`).
+"""Fake commands for testing the deploy shell scripts (plans/ci-cd.md, G2-G3).
 
 Each stub is a tiny sh script in <tmp>/bin. It appends "<name> <args>" to
 $STUB_LOG, then runs its own body. Scripts under test run with
 PATH=<tmp>/bin:/usr/bin:/bin, so a stub wins over the real command and nothing
-reaches Docker, git or the network.
+reaches Docker, git, AWS or the network.
 
 Shared knobs, read by every stub:
 - FAIL_MATCH: a whole log line; the stub that writes it exits 3.

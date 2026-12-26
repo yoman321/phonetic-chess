@@ -251,7 +251,7 @@ def test_the_move_call_keeps_its_client_settings(provider):
     assert kwargs["temperature"] == 0.7
     assert kwargs["max_tokens"] == llm.LLM_MAX_TOKENS
     assert kwargs["extra_body"]["reasoning_effort"] == llm.LLM_REASONING_EFFORT
-    assert "reasoning_format" not in kwargs["extra_body"]
+    assert kwargs["extra_body"]["reasoning_format"] == "hidden"
 
 
 def test_the_move_call_still_returns_two_values(provider):

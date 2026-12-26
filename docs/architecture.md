@@ -25,7 +25,7 @@ backend/
   controller_operations/      business logic — takes parsed input, returns payload
     sessions_ops.py           create / get / join / move / say
     engine.py                 Sunfish-backed ranking and static eval
-    llm.py                    LLM call (shared Qwen), JSON parsing, retry loop
+    llm.py                    Groq call, JSON parsing, retry loop
     presence.py               room membership + idle-session GC
     helpers.py                ids, tokens, PGN append, terminal-status detection
     errors.py                 ApiError
@@ -42,8 +42,7 @@ frontend/
     modules/                  one folder per component, .jsx + .css
       Menu/ GameView/ Chessboard/ Chatbox/ EvalBar/ Avatar/ FatalError/
 
-compose.yaml                  apps stack: db + migrate + backend + frontend
-compose.dev.yaml              dev run override (port 8091, named volume, LLM at 10.0.2.2)
+docker-compose.yml            db + backend + frontend
 ```
 
 The backend's three-layer split is consistent and worth preserving: **controller**
@@ -55,8 +54,11 @@ Operations never touch Flask; queries never contain logic.
 ## Runtime topology
 
 ```
-browser (an SSH tunnel to homeserver)
-  │  http://127.0.0.1:8090   (dev run: 8091; the only published port)
+browser
+  │  HTTPS
+  ▼
+Caddy (production only, host)          automatic Let's Encrypt cert
+  │  http://127.0.0.1:8080
   ▼
 frontend container — nginx :80
   ├── /            → static Vite bundle, SPA fallback to index.html
@@ -67,13 +69,8 @@ frontend container — nginx :80
 backend container :5001 (expose only, no host port)
   gunicorn -w 1 -k geventwebsocket.gunicorn.workers.GeventWebSocketWorker
         │
-        ├──→ db container :5432   postgres:16-alpine, no host port
-        └──→ http://llm:8080/v1   shared Qwen (llama.cpp), OpenAI-compatible, via
-                                  the openai SDK, over the external `llm` network
-                                  (dev run: http://10.0.2.2:8080/v1)
-
-migrate container (one-shot)   psql -1 -f schema.sql against db, on every `up`;
-                               the backend starts only after it exits 0
+        ├──→ db container :5432   postgres:16-alpine, schema.sql baked into initdb
+        └──→ api.groq.com         OpenAI-compatible endpoint, via the openai SDK
 ```
 
 `-w 1` is deliberate: Flask-SocketIO has no message queue configured, so
@@ -482,25 +479,22 @@ chat message.
 
 ## Configuration
 
-The LLM settings are read once at import (`llm.py`), so the backend must restart
-to pick up a change. `LLM_BASE_URL` points at any OpenAI-compatible server
-(compose sets it: `http://llm:8080/v1` for the apps stack, `http://10.0.2.2:8080/v1`
-for a dev run; default `http://127.0.0.1:8080/v1`). `LLM_API_KEY` defaults to a
-placeholder, because the shared server checks no key and the SDK refuses a missing
-one. `DATABASE_URL` is read per connection by `db.py`; `compose.yaml` builds it
-from `DB_PASSWORD`, so the value in `backend/.env` is ignored under Docker. The
-stack's `.env` reaches the backend through `env_file`.
+`GROQ_API_KEY` is required and read at import (`llm.py`, `_read_groq_key`).
+In production `docker-compose.prod.yml` sets `GROQ_API_KEY_FILE`, and the key
+is read from that file instead (filled by `scripts/deploy.sh` from AWS
+Parameter Store, on tmpfs); a missing or empty file stops the boot. Since the
+key is read only at import, a deploy that finds new key bytes recreates the
+backend (and the frontend, whose nginx resolves the backend once at start). Without
+`GROQ_API_KEY_FILE`, the environment value is used, as in local dev. `DATABASE_URL` is
+read per connection by `db.py` and is force-overridden in compose to point at the
+`db` service, so the value in `backend/.env` is ignored under Docker.
 
-Optional: `LLM_MODEL` (default `qwen4-35b-a3b`), `LLM_TIMEOUT`
-(30), `LLM_REASONING_EFFORT` (`off` — sent on every call as
-`extra_body={"reasoning_effort": ...}`, because this server's chat template
-thinks at `high` when it is unset, and every move is one latency-sensitive call;
-`low`, `high`, `xhigh` turn thinking on. `llm_calls.reasoning_effort` records it;
-rows from before the move to Qwen say `none`, and are not backfilled. The server
-answers HTTP 500 to the old provider's `reasoning_format` field, so it is not
-sent), `LLM_MAX_TOKENS` (400 — declared on every call, so a runaway reply cannot
-hold a slot of the shared server; a value that truncates the reply yields invalid
-JSON), `LLM_MAX_RETRIES` (3, hard-capped at 3),
+Optional: `LLM_MODEL` (default `qwen/qwen3.8-27b`), `LLM_TIMEOUT`
+(30), `LLM_REASONING_EFFORT` (`none` — thinking is off by default because reasoning
+tokens bill as output and every move is one latency-sensitive call; set to `default`
+to enable), `LLM_MAX_TOKENS` (400 — declared on every call, because the SDK otherwise sends
+its own default of 2048 and Groq refuses the request pre-emptively; a value that
+truncates the reply yields invalid JSON), `LLM_MAX_RETRIES` (3, hard-capped at 3),
 `LLM_BACKOFF_BASE` (0.5),
 `IDLE_TTL_SECONDS` (600 — how long a room must sit empty before the game is
 refused; it is compared against, not counted down, and nothing is deleted when it
@@ -514,30 +508,15 @@ requires a rebuild rather than a restart.
 
 ## Deployment
 
-The stack runs on homeserver as a client stack of the `apps` user, from
-`/home/apps/stacks/phonetic-chess` (`compose.yaml`, from the server's client
-template). Only the frontend publishes a port, on `127.0.0.1:8090`; people reach
-it through an SSH tunnel. Database data lives under
-`/data/clients/phonetic-chess/pg`, which the server backs up nightly (the db
-carries the `backup.postgres` labels).
+Single `t4g.small` EC2 instance (Amazon Linux 2023) running the compose stack behind
+an Elastic IP, with `phoneticchess.duckdns.org` pointed at it and Caddy on the host
+terminating TLS and reverse-proxying to `127.0.0.1:8080`. The frontend publishes only
+to localhost precisely so Caddy is the sole public face.
 
-Deploys are pulled: homeserver's `deploy-watch` checks `main` once a minute and,
-when every CI check on a new commit is green, runs `deploy-app phonetic-chess <sha>`,
-which checks out that commit and runs `docker compose up -d --build --remove-orphans`.
-Before the backend starts, the one-shot `migrate` service applies `schema.sql`
-in one transaction, so a schema change reaches the database on every deploy. `db`
-uses the plain postgres image, so a schema edit rebuilds only `migrate` and never
-recreates the database container. The frontend restarts whenever the backend is
-recreated (`depends_on ... restart: true`), because nginx resolves the backend's
-address once, at start.
-
-The backend is the only service on the shared external `llm` network, which it
-needs to reach the LLM. Other containers on that network can reach `backend:5001`;
-the API has no auth (see CORS below).
-
-A dev run (`compose.dev.yaml` on top) is the same stack for user `dev`: port
-8091, a named volume, the LLM at `http://10.0.2.2:8080/v1`, and no external
-network.
+The db image bakes `schema.sql` into `/docker-entrypoint-initdb.d` at build time
+rather than bind-mounting it — a deliberate workaround for macOS Desktop/Documents
+file-access protections. Note that initdb scripts run **only on an empty data
+volume**, so a schema change needs a migration or a `db_data` volume reset.
 
 ---
 
@@ -558,7 +537,7 @@ across a `with pg.transaction()` block. A pool would work too; at this traffic l
 a connect costs ~1-3 ms against a call that may take 30 s.
 
 **The LLM call sits inside the transaction.** `say_move` holds the `FOR UPDATE` row
-lock across the entire LLM round-trip — up to `LLM_TIMEOUT` seconds plus retries and
+lock across the entire Groq round-trip — up to `LLM_TIMEOUT` seconds plus retries and
 backoff. Nothing waits on it: no move is accepted until both colours are claimed, and
 `join_session` answers a returning player and a full game from an unlocked lookup, so
 the lock is only ever taken while a colour is still free. What remains is a resource
@@ -576,7 +555,7 @@ Docker picks: `TESTDB_PORT=auto`). The frontend uses vitest
 against a hand-driven fake socket. See `docs/project.md` for the commands.
 
 **CORS is fully open** — `CORS(app)` and `cors_allowed_origins="*"` (`application.py:21`).
-Behind the nginx same-origin setup nothing depends on it, but it means the API
+Behind the nginx/Caddy same-origin setup nothing depends on it, but it means the API
 is callable from any origin. Combined with the absence of rate limiting, session
 creation and LLM calls are unmetered per client; the README names Flask-Limiter as
 the intended next hardening step.

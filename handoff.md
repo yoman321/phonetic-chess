@@ -1,41 +1,37 @@
 # Handoff
 
-_Updated 2026-12-25 (homeserver-qwen)._
+_Updated 2026-12-25 (revert-homeserver-qwen)._
 
-> **Shelved: `claude-haiku`.** The plan to move the AI to Claude Haiku 5.5 (branch `claude-haiku`, plan `plans/claude-haiku.md`) is shelved. The user chose to run on homeserver with the shared Qwen first (2026-12-25). Leave the branch alone. Haiku waits for the user to bring it back.
+> **Shelved: `claude-haiku`.** The plan to move the AI to Claude Haiku 5.5 (branch `claude-haiku`, plan `plans/claude-haiku.md`) is shelved. Leave the branch alone. Haiku waits for the user to bring it back.
 
 ## Where things stand
 
-The app moves off the cloud box onto homeserver, and the AI moves to the shared Qwen. Feature `homeserver-qwen`, branch `homeserver-qwen`, plan `plans/homeserver-qwen.md` (frozen, risk high, 4 grading rounds; round 4 was build amendment B1).
+PR #11 (`homeserver-qwen`, merge commit `cb1f634`) is reverted, at the user's request on 2026-12-25. The user's words: "actually stop the phonetic chess plan for running everyting on the server, the only thing I want to allow is that the llm api hits the home server instead of groq, the rest will continue to run on aws", then "restore first, and then I will tell you how to connect to the llm".
 
-What changed:
-- `compose.yaml` (apps stack for `deploy-app`): `db` on `/data/clients/phonetic-chess/pg` with backup labels, one-shot `migrate` (applies `schema.sql` with `psql -1` on every `up`), `backend` on the external `llm` network calling `http://llm:8080/v1`, `frontend` on `127.0.0.1:8090`. Limits on every service. DB password from `.env`.
-- `compose.dev.yaml`: dev run on `127.0.0.1:8091`, named volume, LLM at `http://10.0.2.2:8080/v1`, `networks: !reset {}`.
-- `backend/controller_operations/llm.py`: `LLM_BASE_URL`, `LLM_API_KEY` (placeholder `not-needed`), default model `qwen4-35b-a3b`, `LLM_REASONING_EFFORT` default `off`, `extra_body` only `reasoning_effort` (llama.cpp answers 500 to `reasoning_format`).
-- Removed: CI `deploy` job, `scripts/deploy.sh`, `scripts/ci-deploy.sh`, `docker-compose.yml`, `docker-compose.prod.yml`, their tests, `test_groq_key_file.py`.
-- Docs: README (dev run, deployment, admin steps), `docs/project.md` (commands, Verify on homeserver, ports, invariants), `docs/architecture.md`, `docs/gotchas.md`, `.env.example`, `frontend/index.html` and `og-image.svg` (retired host removed).
+Feature `revert-homeserver-qwen`, branch `revert-homeserver-qwen`, plan `plans/revert-homeserver-qwen.md` (frozen). One commit, `git revert -m 1 cb1f634`. The tree now equals `a4205a1` (main just before #11), except this file and the plan.
 
-Privacy: the repo is public. Local branches `homeserver-qwen-draft-local` and `homeserver-qwen-draft-local2` hold early plan commits that named the admin account. Never push them; the user may delete them. `backend/tests/test_public_repo.py` checks the admin name and SSH alias only when `PRIVACY_EXTRA_NEEDLES` is set (homeserver runs); CI does not check that part.
+- AWS stays production. The EC2 box runs 0c83b62 with Groq and works.
+- Back again: the CI `deploy` job, `scripts/deploy.sh`, `scripts/ci-deploy.sh`, `docker-compose.yml`, `docker-compose.prod.yml`, the Groq client and key-file code in `backend/controller_operations/llm.py`, their tests, and the pre-#11 docs and invariants.
+- Gone again: `compose.yaml`, `compose.dev.yaml`, the Qwen settings in `llm.py`, and the post-#11 tests, including `test_public_repo.py` (the privacy check). `plans/homeserver-qwen.md` is in git history at `cb1f634`.
+- Merging this PR re-enables the CI `deploy` job to EC2 when the repository variable `DEPLOY_ENABLED` is `true`. The first such deploy also brings PR #10 (`key-change-restart`, merged at `a4205a1` but never deployed): `scripts/deploy.sh` compares the key with the old key file on tmpfs and recreates `backend` and `frontend` if the file is missing (after a reboot) or the key changed (plan `plans/key-change-restart.md`, check C1).
 
-Verify on homeserver runs in Docker (no venv, no node on the host): `docs/project.md`, Verify.
+Verify on homeserver (no venv or Node on the host) runs in Docker. The restored `docs/project.md` does not list those commands. They were the `python:3.12-slim` and `node:20-alpine` runs from `cb1f634`'s `docs/project.md`, Verify.
 
 ## For the user (agents cannot do these)
 
-After the PR is merged, as the admin account with sudo: README → Deployment → One-time setup, steps 1-7. Step 7 is the first-deploy checklist: the `llm` network, the `/data/clients` folder and `http://llm:8080/v1` are first used there (a dev run swaps all three). The deploy-watch health URL checks nginx only.
+If you made these on homeserver for #11, undo them as the admin account:
 
-AWS shutdown is yours: the EC2 instance, its EBS volume and Elastic IP, the Parameter Store parameter, the OIDC role and provider, and the GitHub repository variables `DEPLOY_ENABLED`, `AWS_ROLE_ARN`, `AWS_REGION`, `EC2_INSTANCE_ID`, `DEPLOY_DIR`. Game data on the EC2 database is not moved.
+- The stack folder `/home/apps/stacks/phonetic-chess` (and any running stack from it, with its data under `/data/clients/phonetic-chess/`).
+- Any `deploy-watch` `projects.conf` line for phonetic-chess. With `compose.yaml` gone from `main`, `deploy-app` would fail on it.
+
+Do not shut down AWS: the instance, Parameter Store key, OIDC role and the `DEPLOY_ENABLED`, `AWS_ROLE_ARN`, `AWS_REGION`, `EC2_INSTANCE_ID`, `DEPLOY_DIR` variables are all needed again.
 
 ## Backlog (BACKLOG.md is gitignored, so listed here too)
 
-- A backend health route that checks the database, for a deeper deploy-watch check.
-- `frontend/public/og-image.png` still shows the retired host; re-render from the SVG or delete it.
+- Bring back a privacy check for the public repo (`test_public_repo.py` left with the revert).
 - Old `plans/` files and `.claude/` agent settings still name the previous provider.
-- Rate limiting and open CORS; other containers on the shared `llm` network can reach `backend:5001`.
+- Rate limiting and open CORS.
 
 ## Next step
 
-Build review round 1 is done and its fixes are in (`plans/homeserver-qwen.impl-review.md`: all lows fixed, the one medium was C1/C2). Verify passes after the fixes. No round 2: nothing high or medium is left.
-
-C1-C4 are done (output in the pull request body). C1: both compose configs pass deploy-app's port check. C2: dev run on 127.0.0.1:8091, game played, Qwen's AI move f7f5 had `outcome = 'ok'`, is legal, and is not a fallback; migrate re-ran with exit 0; a new backend image plus `up -d` restarted the frontend and `/api/sessions/nope` gave 404. The dev stack is stopped (`down`); its volume `phonetic-chess-dev_db_data` is kept. C3: privacy grep clean. C4: SDK and psycopg facts read in the Docker venv.
-
-Next: the user reviews and merges the pull request, then does the one-time admin steps in README (Deployment) and shuts down AWS (list above).
+The user reviews and merges this PR. Then the next feature: point the AI's LLM calls at homeserver's Qwen instead of Groq, while the rest stays on AWS. The user will say how the EC2 box reaches the LLM. Do not start it before they do: it touches network reach and a key (Stop and ask in `AGENTS.md`).
