@@ -10,7 +10,7 @@ Feature `llm-tailscale`, branch `llm-tailscale`, plan `plans/llm-tailscale.md`. 
 
 User decisions (2026-12-25): the user joins the EC2 box to the tailnet; the admin runs `tailscale serve` on homeserver plus an ACL that lets only the EC2 node in; no API key (placeholder); drop Groq fully (AI falls back to `rank_moves` when the LLM is down).
 
-Step: plan drafted (`58cd4cb`). Grading round 1, three lenses: invariants `a10c0b7cbb216c522`, gates `a8a01677143c639e4`, scope `a6096e1a024a29dfb`. Risk: high.
+Step: round 1 graded and decided (`59abaef`). Round 2 grading, three lenses: invariants `a8004905666f5a89f`, gates `af453a47ebe036881`, scope `a278b0e696d77324d`. Risk: high. The two invariant rewrites (plan, `## Invariant changes`) were sent to the starting session to ask the user, 2026-12-25; no answer yet. Gates and build wait for it.
 
 Pre-build probe (2026-12-25): one real AI move from a dev container to `http://10.0.2.2:8080/v1` took 1.6 s, legal, with a chat line (today's `llm.py` with the client swapped and `reasoning_format` stripped).
 
