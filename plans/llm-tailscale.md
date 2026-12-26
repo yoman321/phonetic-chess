@@ -1,6 +1,6 @@
 # llm-tailscale: the AI's LLM calls go to homeserver's Qwen over Tailscale
 
-_Status: draft 2026-12-25. Risk: high._
+_Status: frozen 2026-12-25. Risk: high._
 
 Asked by the user: "now that homeserver can be accessed using a tailscale tunnel, change the groq llm to use the local homeserver llm". Production stays on AWS EC2 (CI `deploy` job, `scripts/deploy.sh`, `scripts/ci-deploy.sh`, `docker-compose.yml` + `docker-compose.prod.yml`). Only the LLM calls move.
 
@@ -134,11 +134,11 @@ Checks (output in the PR body):
 - nginx resolves `backend` once at start. A plain backend recreate depends on the deploy health check to catch a stale address. This is not new.
 - Old `plans/` and `.claude/` still name Groq. Rate limiting and open CORS.
 
-## Invariant changes (needs the user's OK)
+## Invariant changes (OK'd by the user, 2026-12-25)
 1. Old: "Secrets are never logged and never returned by the API. `GROQ_API_KEY` never reaches a log line, an error body or the frontend bundle. A player token goes only to its own player: never into a log line or a socket broadcast."
    New: "Secrets are never logged and never returned by the API. A player token goes only to its own player: never into a log line or a socket broadcast. The production `LLM_BASE_URL` names a private host: it lives only in the box's root `.env`, never in git, an API response, the frontend bundle or CI output. It is not a secret: server logs, which stay on the box, may hold it."
 2. Old: "`deploy.sh` reads `GROQ_API_KEY` from Parameter Store into a 0600 root-only file on tmpfs and never prints it. (Rewritten with the user's approval, 2026-12-16, `plans/param-store-secrets.md`.)"
-   New: "`deploy.sh` makes no AWS call, never prints `LLM_BASE_URL`, never writes the root `.env` and never prints its contents. (Rewritten with the user's approval, 2026-12-16, `plans/param-store-secrets.md`, and <date>, `plans/llm-tailscale.md`.)" `<date>` is the day the user OKs it. The rest of that invariant stays word for word.
+   New: "`deploy.sh` makes no AWS call, never prints `LLM_BASE_URL`, never writes the root `.env` and never prints its contents. (Rewritten with the user's approval, 2026-12-16, `plans/param-store-secrets.md`, and 2026-12-25, `plans/llm-tailscale.md`.)" The rest of that invariant stays word for word.
 
 New invariants (additions):
 - N1 No LLM key exists. `llm.py` sends the placeholder `not-needed` and never reads `OPENAI_API_KEY`. The Tailscale policy (`tag:phonetic-ec2` → homeserver:443, plus the user's own `autogroup:member` grant) is the only access control on the production LLM.
@@ -147,7 +147,7 @@ New invariants (additions):
 - N4 The test suite never reaches a real LLM unless `LLM_LIVE` is set. A test that reaches `llm._client` without a fake fails, even when the AI fallback hides the error.
 
 ## Open questions
-- Q1 (Invariants, Stop and ask): the two rewrites above, as worded after round 1 (change 1 now says logs may hold the URL; change 2 adds the root `.env` rule). Nothing else goes to the user. I found no reason to keep any Groq piece. `docker-compose.prod.yml` stays, but holds only the URL. `AWS_REGION` stays in `ci-deploy.sh` for the runner's own AWS calls.
+- Q1 **Answered 2026-12-25.** The user's words: "Yes, OK both". Q1 was: the two rewrites above, as worded after round 1 (change 1 now says logs may hold the URL; change 2 adds the root `.env` rule). Nothing else goes to the user. I found no reason to keep any Groq piece. `docker-compose.prod.yml` stays, but holds only the URL. `AWS_REGION` stays in `ci-deploy.sh` for the runner's own AWS calls.
 
 ## Review round 1
 
