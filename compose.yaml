@@ -1,5 +1,6 @@
-# The apps stack on homeserver: `sudo deploy-app phonetic-chess` runs it from
-# /home/apps/stacks/phonetic-chess. It follows ~/templates/client-compose.yaml:
+# The deployed stack on homeserver: root runs it through
+# `sudo deploy-app phonetic-chess`, from /srv/stacks/phonetic-chess (root-owned,
+# mode 700). It follows ~/templates/client-compose.yaml:
 # published ports bind 127.0.0.1 only, the database port is never published,
 # every service has memory and CPU limits, db data lives under /data/clients,
 # and the db carries the backup labels.
@@ -58,17 +59,21 @@ services:
   backend:
     build: ./backend
     restart: unless-stopped
-    # The stack's own .env (not in git, chmod 600): DB_PASSWORD and any LLM_*
-    # tuning. Docker reads it at container start; it never enters the image.
+    # The stack's own .env (not in git, chmod 600): DB_PASSWORD, this app's
+    # LLM key and any LLM_* tuning. Docker reads it at container start; it
+    # never enters the image.
     env_file: .env
     environment:
       DATABASE_URL: postgresql://phonetic:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/phonetic_chess
       LLM_BASE_URL: http://llm:8080/v1
+      # The LLM checks a key per app. Missing, every call would get 401 and
+      # each AI move would quietly fall back to the engine: refuse to start.
+      LLM_API_KEY: ${LLM_API_KEY:?set LLM_API_KEY in .env}
     depends_on:
       migrate:
         condition: service_completed_successfully
-    # The only service on the shared llm network: it calls the LLM there.
-    networks: [default, llm]
+    # The only service on `llm-phonetic-chess`: it calls the LLM there.
+    networks: [default, llm-phonetic-chess]
     # No host port: only nginx talks to the backend.
     expose:
       - "5001"
@@ -94,6 +99,9 @@ services:
     mem_limit: 128m
     cpus: 0.25
 
+# This app's own network, made internal by the server, with the LLM container
+# on it as `llm`. No other stack shares it.
 networks:
-  llm:
+  llm-phonetic-chess:
+    name: llm-phonetic-chess
     external: true

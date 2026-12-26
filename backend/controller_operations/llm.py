@@ -8,12 +8,12 @@ from error_logger import logger
 
 # The AI talks to the shared LLM on homeserver: llama.cpp serving Qwen behind
 # an OpenAI-compatible API, so the openai SDK works against it unchanged.
-# compose.yaml sets LLM_BASE_URL (http://llm:8080/v1 for the apps stack,
+# compose.yaml sets LLM_BASE_URL (http://llm:8080/v1 for the deployed stack,
 # http://10.0.2.2:8080/v1 for a dev run); the default is the same server as
 # seen from a dev shell.
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:8080/v1")
-# The server checks no key, but the SDK refuses a missing one. If a key is ever
-# needed it lives only in the stack's .env.
+# The server checks a key per app; compose.yaml requires this app's key from
+# the stack's .env. The placeholder only lets the SDK start outside Docker.
 LLM_API_KEY = os.environ.get("LLM_API_KEY") or "not-needed"
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen4-35b-a3b")
 LLM_TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "30"))

@@ -1,10 +1,14 @@
 """G3, G4 and R2, plans/homeserver-qwen.md: the homeserver compose files.
 
-G3: `compose.yaml` is the apps stack `deploy-app` runs. It follows
+G3: `compose.yaml` is the deployed stack `deploy-app` runs. It follows
 ~/templates/client-compose.yaml: one published port, on 127.0.0.1; limits on
 every service; db data under /data/clients/phonetic-chess/ with the backup
 labels; the DB password only from `.env`; `migrate` applies schema.sql in one
-transaction before the backend starts; only the backend joins `llm`.
+transaction before the backend starts.
+
+G1-G3 (plans/per-app-llm-network.md): only the backend joins the app's own
+external network `llm-phonetic-chess`, and it gets the LLM key only from
+`.env`, required.
 
 G4: `compose.dev.yaml` is dev's override: its own port, a named volume, the LLM
 at 10.0.2.2, no external network. The old compose files are gone.

@@ -1,12 +1,13 @@
 # Dev run: the whole stack as user dev, on top of compose.yaml.
 #   docker compose -f compose.yaml -f compose.dev.yaml up -d --build
 # Never name this compose.override.yaml: Compose loads that file on its own,
-# and the apps stack would pick it up.
+# and the deployed stack would pick it up.
 #
-# What changes for dev: its own localhost port (the apps stack holds its own),
-# a named volume (dev cannot write /data/clients), the shared LLM reached
-# through the rootless Docker host address, and no external llm network
-# (dev's Docker has none).
+# What changes for dev: its own localhost port (the deployed stack holds its
+# own), a named volume (dev cannot write /data/clients), the shared LLM reached
+# through the rootless Docker host address, and no external
+# `llm-phonetic-chess` network (dev's Docker has none). The LLM key is dev's
+# own, in the repo-root .env: compose.yaml requires it.
 #
 # Read as text by backend/tests/test_compose_files.py: keep the layout.
 name: phonetic-chess-dev
